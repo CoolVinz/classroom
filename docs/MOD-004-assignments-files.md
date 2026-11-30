@@ -16,7 +16,7 @@ Only the published score and its published maximum snapshot are included in the 
 
 Assignments can select a [Wio Terminal lab preset](REQ-002-wio-terminal-labs.md). The student workspace runs a bounded Arduino subset in a browser worker. Practice checks give immediate feedback without awarding marks. Student `.ino` uploads require an active lab assignment and valid UTF-8 within 16 KiB and the configured file limit. Sketches use the normal private submission, file quota, and marking workflow.
 
-Assignments can also use **Teachable Machine · จำแนกรูปภาพ**. In the student lab, choose the TensorFlow.js export ZIP from an Image Project or paste its hosted Teachable Machine model link. Test with a photo or start the camera, then choose **ส่งโมเดล**. Teachers open **ทดสอบโมเดล** from the student's submission list and give marks through the existing score and feedback form. The lab uses [Teachable Machine's Image export format](https://github.com/googlecreativelab/teachablemachine-community/tree/master/libraries/image).
+Assignments can also use **Teachable Machine · จำแนกรูปภาพ**. Under **ฝึกโมเดล**, name 2–6 classes and take or choose 5–20 photos per class. Train, then test with a new photo or the camera. Download the Classroom ZIP or choose **ส่งโมเดล** to submit it. Under **นำเข้าโมเดล**, open a Classroom ZIP, a TensorFlow.js ZIP exported from a Teachable Machine Image Project, or a hosted Teachable Machine model link. Teachers open **ทดสอบโมเดล** from the student's submission list and mark it through the existing score and feedback form. [Teachable Machine Image export format](https://github.com/googlecreativelab/teachablemachine-community/tree/master/libraries/image)
 
 ## Workflows and rules
 
@@ -38,6 +38,7 @@ Assignments can also use **Teachable Machine · จำแนกรูปภา�
 - Removing a student from one classroom removes their files only in that classroom; shared Google accounts and records in other classes remain. Individual-file removal and student removal coordinate with uploads, move stored content to `.deleting` before database commit, restore staged content on rollback, and unlink after commit. Missing physical files do not block record deletion.
 - An image model is one private ZIP submission. Classroom validates the topology, labels, and local weight file. The ZIP limit is 25 MiB or the configured file limit, whichever is smaller. Expanded model data is capped at 32 MiB. A hosted import creates a copy of the three model files in a ZIP before submission. Review reads that saved copy.
 - Photos and camera frames are processed on-device in a lazy-loaded TensorFlow.js worker. Camera access starts on request and stops on hide or exit. Teachable Machine submissions count as assignment work and use the shared storage quota. Models are identified by their own media type and appear as ML files in review.
+- Training uses a fixed MobileNetV2 feature extractor and fits a classifier locally. The browser saves downsized examples and the latest successful model in IndexedDB per student and assignment. Clearing that draft leaves submitted work available to the teacher. Edits require training again before submission. Training stops when the tab hides, the lab closes, or 90 seconds elapse. Submission sends a complete model and class labels without the example photos.
 - Student uploads use the same private storage and UUIDs as teacher files. MOD-007 reuses eligible STL/OBJ model/submission records and saved thumbnails for the classroom gallery through its own membership-checked endpoints.
 - For gallery entry, a `model` or `submission` file on the newest active assignment counts when the linked student uploaded it. Teacher uploads and Blender working files are excluded. The entry gate reevaluates when a submission is removed or assignment activity changes.
 
@@ -51,7 +52,7 @@ Assignments can also use **Teachable Machine · จำแนกรูปภา�
 
 ```text
 UI and assignment limits: web/src/ClassroomWork.tsx
-Teachable Machine assignment preview and inference: web/src/TeachableImageLab.tsx, web/src/teachable-image.worker.ts, src/teachable-archive.ts
+Teachable Machine assignment training, preview, and inference: web/src/TeachableAssignmentLab.tsx, web/src/TeachableImageLab.tsx, web/src/teachable-image.worker.ts, src/teachable-archive.ts
 Wio workspace and interpreter: web/src/WioLab.tsx, web/src/wio-board.ts, web/src/wio-sketch.ts, src/wio-labs.ts
 Wio preset migration and tests: src/db/migrations/029_wio_terminal_labs.sql, web/src/wio-board.test.ts
 Assessment list and draft/publish controls: web/src/AssignmentAssessment.tsx

@@ -1355,10 +1355,11 @@ describe("student submission API", () => {
 
       const form = new FormData();
       form.set("file", new File(["%PDF-1.7\nstudent work"], "work.pdf", { type: "application/pdf" }));
+      const beforeRejectedUpload = (await readdir(uploadDir)).sort();
       process.env.UPLOAD_MAX_TOTAL_BYTES = "20";
       const rejectedUpload = await app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${assignmentA}/files`, { method: "POST", headers: studentHeaders, body: form }));
       expect(rejectedUpload.status).toBe(413);
-      expect(await readdir(uploadDir)).toEqual(["thumbnails"]);
+      expect((await readdir(uploadDir)).sort()).toEqual(beforeRejectedUpload);
       process.env.UPLOAD_MAX_TOTAL_BYTES = String(5 * 1024 * 1024);
       const upload = await app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${assignmentA}/files`, { method: "POST", headers: studentHeaders, body: form }));
       expect(upload.status).toBe(200);

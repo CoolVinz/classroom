@@ -1,5 +1,5 @@
 import { BlobReader, BlobWriter, ZipReader, ZipWriter, type FileEntry } from "@zip.js/zip.js";
-import { teachableArchiveLimit, teachableExpandedLimit, teachableModelLimit, teachableMetadataLimit } from "./teachable-image";
+import { classroomImageModelPackage, imageTraining, teachableArchiveLimit, teachableExpandedLimit, teachableModelLimit, teachableMetadataLimit } from "./teachable-image";
 
 type WeightName = "weights.bin" | "model.weights.bin";
 type ArchiveName = "model.json" | "metadata.json" | WeightName;
@@ -15,7 +15,7 @@ const imageLayers = new Set([
   "ReLU", "ReLU6", "ZeroPadding2D", "Add", "AveragePooling2D", "MaxPooling2D", "GlobalAveragePooling2D",
   "Flatten", "Dropout", "Reshape", "Dense", "Softmax",
 ]);
-const invalidModel = "โมเดลไม่ถูกต้อง กรุณาส่งออก Image Project แบบ TensorFlow.js จาก Teachable Machine";
+const invalidModel = "โมเดลไม่ถูกต้อง ใช้ ZIP จาก Classroom หรือ Image Project แบบ TensorFlow.js จาก Teachable Machine";
 
 function record(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(invalidModel);
@@ -30,10 +30,14 @@ function json(content: Uint8Array) {
 export function readTeachableMetadata(content: Uint8Array) {
   if (!content.byteLength || content.byteLength > teachableMetadataLimit) throw new Error(invalidModel);
   const { packageName, labels, imageSize = 224, grayscale = false } = json(content);
-  if (packageName !== "@teachablemachine/image" || !Array.isArray(labels) || labels.length < 2 || labels.length > 100 ||
+  if ((packageName !== "@teachablemachine/image" && packageName !== classroomImageModelPackage) ||
+      !Array.isArray(labels) || labels.length < 2 || labels.length > 100 ||
       labels.some((label) => typeof label !== "string" || !label.trim() || label.length > 120) ||
       typeof imageSize !== "number" || !Number.isInteger(imageSize) || imageSize < 16 || imageSize > 256 ||
       typeof grayscale !== "boolean") throw new Error(invalidModel);
+  if (packageName === classroomImageModelPackage &&
+      (labels.length > imageTraining.maxClasses || new Set(labels.map((label) => label.trim())).size !== labels.length ||
+        imageSize !== imageTraining.size || grayscale)) throw new Error(invalidModel);
   return { labels: labels as string[], imageSize, grayscale };
 }
 
@@ -118,7 +122,7 @@ export function validateTeachableParts(model: Uint8Array, metadata: Uint8Array, 
 export async function readTeachableArchive(archive: Blob, signal = AbortSignal.timeout(12_000)) {
   if (!archive.size || archive.size > teachableArchiveLimit) throw new Error("ZIP โมเดลต้องมีขนาดไม่เกิน 25 MB");
   const header = new Uint8Array(await archive.slice(0, 4).arrayBuffer());
-  if (header[0] !== 80 || header[1] !== 75 || header[2] !== 3 || header[3] !== 4) throw new Error("ไฟล์นี้ไม่ใช่ ZIP ที่ส่งออกจาก Teachable Machine");
+  if (header[0] !== 80 || header[1] !== 75 || header[2] !== 3 || header[3] !== 4) throw new Error("ไฟล์โมเดลต้องเป็น ZIP จาก Classroom หรือ Teachable Machine");
 
   const reader = new ZipReader(new BlobReader(archive), { useWebWorkers: false, checkSignature: true, checkOverlappingEntry: true });
   const entries = new Map<string, FileEntry>();

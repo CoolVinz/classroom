@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import type { ImageLabModel, ImageLabRequest, ImageLabResult } from "./teachable-image.worker";
+import type { ImageLabLoadRequest, ImageLabMessage, ImageLabModel, ImageLabRequest, ImageLabResult } from "./teachable-image.worker";
+import { drawLabCrop, imageLabPhotoTypes, openLabPhoto } from "./image-lab-photos";
 
 type Props = {
   saved?: { path: string; name: string };
+  trained?: File;
   disabled?: boolean;
   onSubmit?: (archive: File) => Promise<void>;
   close?: () => void;
@@ -12,7 +14,7 @@ type Loaded = ImageLabModel & { name: string };
 
 const cancelled = () => new DOMException("ยกเลิกการทดสอบ", "AbortError");
 
-export default function TeachableImageLab({ saved, disabled = false, onSubmit, close }: Props) {
+export default function TeachableImageLab({ saved, trained, disabled = false, onSubmit, close }: Props) {
   const [link, setLink] = useState("");
   const [model, setModel] = useState<Loaded | null>(null);
   const [loading, setLoading] = useState(false);
@@ -23,6 +25,7 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
   const [camera, setCamera] = useState<"off" | "starting" | "on">("off");
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const [downloadUrl, setDownloadUrl] = useState("");
   const canvas = useRef<HTMLCanvasElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const worker = useRef<Worker | null>(null);
@@ -56,12 +59,12 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
     if (!worker.current) {
       if (request.type === "predict") return Promise.reject(new Error("กรุณาโหลดโมเดลใหม่"));
       const instance = new Worker(new URL("./teachable-image.worker.ts", import.meta.url), { type: "module" });
-      instance.onmessage = ({ data }: MessageEvent<{ result?: ImageLabResult; error?: string }>) => {
-        if (worker.current !== instance || !pending.current) return;
+      instance.onmessage = ({ data }: MessageEvent<ImageLabMessage>) => {
+        if (worker.current !== instance || !pending.current || "progress" in data) return;
         const job = pending.current;
         pending.current = null; window.clearTimeout(job.timeout);
-        if (data.result) job.resolve(data.result);
-        else job.reject(new Error(data.error ?? "ทดสอบโมเดลไม่สำเร็จ"));
+        if ("result" in data) job.resolve(data.result);
+        else job.reject(new Error(data.error));
       };
       instance.onerror = () => {
         if (worker.current !== instance) return;
@@ -85,7 +88,7 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
     });
   }
 
-  async function load(request: Exclude<ImageLabRequest, { type: "predict" }>, name: string, archive?: File) {
+  async function load(request: ImageLabLoadRequest, name: string, archive?: File) {
     const active = ++revision.current;
     stopCamera(); terminate();
     setError(""); setModel(null); setPrediction([]); setTestImage(false); setTesting(false); setSubmitted(false); setLoading(true);
@@ -99,6 +102,7 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
 
   useEffect(() => {
     if (saved) void load({ type: "saved", path: saved.path }, saved.name);
+    if (trained) void load({ type: "file", file: trained }, trained.name, trained);
     const visibility = () => { if (document.hidden) stopCamera(); };
     document.addEventListener("visibilitychange", visibility);
     return () => {
@@ -106,16 +110,19 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
       stopCamera(); terminate();
       document.removeEventListener("visibilitychange", visibility);
     };
-  }, [saved?.path, saved?.name]);
+  }, [saved?.path, saved?.name, trained]);
   useEffect(() => { if (disabled) stopCamera(); }, [disabled]);
+  useEffect(() => {
+    if (!trained) return;
+    const url = URL.createObjectURL(trained);
+    setDownloadUrl(url);
+    return () => URL.revokeObjectURL(url);
+  }, [trained]);
 
   async function classify(input: CanvasImageSource, width: number, height: number, size: number) {
     const context = canvas.current?.getContext("2d", { willReadFrequently: true });
     if (!context || !width || !height) throw new Error("เปิดภาพทดสอบไม่สำเร็จ");
-    const scale = size / Math.min(width, height);
-    const scaledWidth = Math.ceil(width * scale), scaledHeight = Math.ceil(height * scale);
-    context.clearRect(0, 0, size, size);
-    context.drawImage(input, -Math.floor((scaledWidth - size) / 2), -Math.floor((scaledHeight - size) / 2), scaledWidth, scaledHeight);
+    drawLabCrop(context, input, width, height, size);
     const pixels = context.getImageData(0, 0, size, size).data;
     return await run({ type: "predict", pixels }, [pixels.buffer]) as number[];
   }
@@ -126,10 +133,8 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
     setError(""); setTesting(true); setPrediction([]); setTestImage(false);
     let bitmap: ImageBitmap | undefined;
     try {
-      if (!["image/jpeg", "image/png", "image/webp"].includes(photo.type) || photo.size > 10 * 1024 * 1024) throw new Error("เลือกรูป PNG, JPEG หรือ WebP ไม่เกิน 10 MB");
-      bitmap = await createImageBitmap(photo);
+      bitmap = await openLabPhoto(photo);
       if (active !== revision.current) return;
-      if (bitmap.width * bitmap.height > 24_000_000) throw new Error("รูปทดสอบต้องมีขนาดไม่เกิน 24 ล้านพิกเซล");
       const values = await classify(bitmap, bitmap.width, bitmap.height, current.imageSize);
       if (active === revision.current) { setPrediction(values); setTestImage(true); }
     } catch (reason) {
@@ -184,12 +189,12 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
   const results = model?.labels.map((label, index) => ({ label, value: Math.min(1, Math.max(0, prediction[index] ?? 0)), index }))
     .sort((a, b) => b.value - a.value);
   const percentage = (value: number) => value.toLocaleString("th-TH", { style: "percent", maximumFractionDigits: 1 });
-  const lab = <section className="teachable-lab" aria-label="แล็บ Teachable Machine">
-    <header><h3>{saved?.name ?? "แล็บ Teachable Machine"}</h3>{close && <button type="button" className="icon-button" autoFocus aria-label="ปิด" onClick={close}>×</button>}</header>
-    {!saved && <>
+  const lab = <section className={saved ? "teachable-lab" : "teachable-lab teachable-lab-inner"} aria-label={trained ? "ทดสอบโมเดลที่ฝึก" : "ทดสอบโมเดลภาพ"}>
+    <header><h3>{saved?.name ?? (trained ? "ทดสอบโมเดลที่ฝึก" : "นำเข้าโมเดล")}</h3>{close && <button type="button" className="icon-button" autoFocus aria-label="ปิด" onClick={close}>×</button>}</header>
+    {!saved && !trained && <>
       <p className="muted">ใน Teachable Machine เลือก Image Project แล้วส่งออกแบบ TensorFlow.js</p>
       <div className="teachable-import">
-        <label>ไฟล์ ZIP จาก Teachable Machine<input type="file" accept=".zip,application/zip" disabled={controlsLocked} onChange={(event) => {
+        <label>ไฟล์ ZIP จาก Classroom หรือ Teachable Machine<input type="file" accept=".zip,application/zip" disabled={controlsLocked} onChange={(event) => {
           const file = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (file) void load({ type: "file", file }, file.name, file);
@@ -202,12 +207,13 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
       </div>
     </>}
     {saved && !loading && !model && <button className="button button-quiet" type="button" onClick={() => void load({ type: "saved", path: saved.path }, saved.name)}>โหลดโมเดลอีกครั้ง</button>}
+    {trained && !loading && !model && <button className="button button-quiet" type="button" onClick={() => void load({ type: "file", file: trained }, trained.name, trained)}>โหลดโมเดลอีกครั้ง</button>}
     {loading && <p role="status">กำลังโหลดโมเดล…</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
     {model && <>
       {!saved && <p role="status">{model.name} · {model.labels.length} คลาส</p>}
       <div className="teachable-tests">
-        <label>เลือกรูปทดสอบ<input type="file" accept="image/jpeg,image/png,image/webp" disabled={controlsLocked || testing || camera !== "off"} onChange={(event) => {
+        <label>เลือกรูปทดสอบ<input type="file" accept={imageLabPhotoTypes} disabled={controlsLocked || testing || camera !== "off"} onChange={(event) => {
           const photo = event.currentTarget.files?.[0];
           event.currentTarget.value = "";
           if (photo) void testPhoto(photo);
@@ -232,6 +238,7 @@ export default function TeachableImageLab({ saved, disabled = false, onSubmit, c
         </div>
       </div>
       {onSubmit && <div className="teachable-submit">
+        {trained && downloadUrl && <a className="button button-quiet" href={downloadUrl} download={trained.name}>ดาวน์โหลด ZIP</a>}
         <button className="button button-primary" type="button" disabled={controlsLocked || !model.archive || submitted} onClick={() => void submit()}>
           {submitting ? "กำลังส่งโมเดล…" : "ส่งโมเดล"}
         </button>
