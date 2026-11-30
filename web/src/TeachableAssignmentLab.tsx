@@ -228,7 +228,7 @@ export default function TeachableAssignmentLab({ draftKey, disabled, onSubmit }:
       <button type="button" className={`button ${mode === "import" ? "button-primary" : "button-quiet"}`} aria-pressed={mode === "import"} disabled={locked} onClick={() => setMode("import")}>นำเข้าโมเดล</button>
     </div>
     {mode === "import" ? <TeachableImageLab disabled={disabled} onSubmit={onSubmit}/> : <>
-      <p className="muted">ตั้งชื่อคลาสให้ต่างกัน เพิ่ม 5–20 รูปต่อคลาส แล้วฝึกโมเดล รูปฝึกจะเก็บในเบราว์เซอร์เครื่องนี้</p>
+      <p className="muted">ตั้งชื่อคลาสให้ต่างกัน แล้วกด <strong>ถ่ายรูป</strong> หรือ <strong>เลือกรูปฝึก</strong> ในคลาสนั้น เพิ่ม {imageTraining.minPhotos}–{imageTraining.maxPhotos} รูปต่อคลาส ตรวจดูรูปที่เพิ่ม แล้วกดเริ่มฝึกโมเดล รูปฝึกจะเก็บในเบราว์เซอร์เครื่องนี้</p>
       {!draft && <p role="status">กำลังเปิดฉบับร่าง…</p>}
       {draft && <>
         <div className="teachable-training-grid">

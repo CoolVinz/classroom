@@ -4,7 +4,7 @@ export const teachableExpandedLimit = 32 * 1024 * 1024;
 export const teachableModelLimit = 2 * 1024 * 1024;
 export const teachableMetadataLimit = 64 * 1024;
 export const classroomImageModelPackage = "@classroom/image-lab";
-export const imageTraining = { size: 224, minClasses: 2, maxClasses: 6, minPhotos: 5, maxPhotos: 20, labelLength: 120 };
+export const imageTraining = { size: 224, minClasses: 2, maxClasses: 6, minPhotos: 5, maxPhotos: 50, labelLength: 120 };
 
 export function validTrainingClasses(labels: string[], photoCounts: number[]) {
   return labels.length >= imageTraining.minClasses && labels.length <= imageTraining.maxClasses &&

@@ -26,10 +26,11 @@ test("accepts a Classroom-trained archive with bounded color image metadata", as
   expect(() => readTeachableMetadata(encode({ ...classroom, labels: ["1", "2", "3", "4", "5", "6", "7"] }))).toThrow();
 });
 
-test("limits training to distinct labels and 5–20 photos per class", () => {
-  expect(validTrainingClasses(["กล่อง", "ขวด"], [5, 20])).toBe(true);
-  expect(validTrainingClasses(["กล่อง", "ขวด"], [4, 20])).toBe(false);
-  expect(validTrainingClasses(["กล่อง", "ขวด"], [5, 21])).toBe(false);
+test("limits training to distinct labels and 5–50 photos per class", () => {
+  expect(validTrainingClasses(["กล่อง", "ขวด"], [5, 50])).toBe(true);
+  expect(validTrainingClasses(["ก", "ข", "ค", "ง", "จ", "ฉ"], [50, 50, 50, 50, 50, 50])).toBe(true);
+  expect(validTrainingClasses(["กล่อง", "ขวด"], [4, 50])).toBe(false);
+  expect(validTrainingClasses(["กล่อง", "ขวด"], [5, 51])).toBe(false);
   expect(validTrainingClasses(["กล่อง", "กล่อง"], [5, 5])).toBe(false);
   expect(validTrainingClasses(["กล่อง", " "], [5, 5])).toBe(false);
   expect(validTrainingClasses(["กล่อง"], [5])).toBe(false);
