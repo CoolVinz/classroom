@@ -1,3 +1,4 @@
+import { teachableArchiveLimit, teachableImageMediaType } from "./teachable-image";
 import { wioSketchMaxBytes, wioSketchMediaType } from "./wio-labs";
 import { inspectGLTF } from "./gltf";
 import { access, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
@@ -346,6 +347,16 @@ export async function validateMaterialUpload(file: File, objBytes: number) {
 
 export async function validateStudentUpload(file: File) {
   const extension = file.name.split(".").pop()?.toLowerCase() ?? "";
+  if (extension === "zip") {
+    const limit = Math.min(maxUploadBytes(), teachableArchiveLimit);
+    if (!file.size || file.size > limit) throw new HttpError(413, `ZIP โมเดลต้องมีขนาดไม่เกิน ${Math.floor(limit / (1024 * 1024))} MB`);
+    try {
+      const { readTeachableArchive } = await import("./teachable-archive");
+      await readTeachableArchive(file);
+    } catch (reason) { throw new HttpError(422, reason instanceof Error ? reason.message : "ZIP โมเดลไม่ถูกต้อง"); }
+    const originalName = file.name.replace(/[\\/\0-\x1f\x7f]/g, "_").trim().slice(-255);
+    return { mediaType: teachableImageMediaType, originalName, kind: "worksheet" as const };
+  }
   if (extension === "ino" && file.name.toLowerCase().endsWith(".ino")) {
     const limit = Math.min(maxUploadBytes(), wioSketchMaxBytes);
     if (!file.size || file.size > limit) throw new HttpError(413, `ไฟล์ .ino ต้องมีขนาดไม่เกิน ${limit.toLocaleString("en")} ไบต์`);

@@ -1,3 +1,4 @@
+import { teachableImageMediaType } from "../../src/teachable-image";
 import { useEffect, useState, type FormEvent } from "react";
 import { wioSketchMediaType } from "../../src/wio-labs";
 import { api } from "./api";
@@ -142,6 +143,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, maxScore, onPr
                 <div className="work-file-copy"><strong>{file.originalName}</strong><small>{file.studentSubmission ? "ส่งโดยนักเรียน" : "ครูอัปโหลดให้"} · {formatBytes(Number(file.sizeBytes))}</small></div>
                 <div className="work-file-actions">
                   {file.mediaType.startsWith("model/") && <button className="text-button" type="button" onClick={() => onPreview(file)}>แสดงตัวอย่าง</button>}
+                  {file.mediaType === teachableImageMediaType && <button className="text-button" type="button" onClick={() => onPreview(file)}>ทดสอบโมเดล</button>}
                   {sketch && <button className="text-button" type="button" aria-expanded={showingCode} aria-controls={previewId}
                     onClick={() => setPreviewedSketchId(showingCode ? "" : file.id)}>{showingCode ? "ซ่อนโค้ด" : "ดูโค้ด"}</button>}
                   <a className="text-button" href={contentUrl} download>ดาวน์โหลด</a>

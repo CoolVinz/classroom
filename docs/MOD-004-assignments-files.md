@@ -16,6 +16,8 @@ Only the published score and its published maximum snapshot are included in the 
 
 Assignments can select a [Wio Terminal lab preset](REQ-002-wio-terminal-labs.md). The student workspace runs a bounded Arduino subset in a browser worker. Practice checks give immediate feedback without awarding marks. Student `.ino` uploads require an active lab assignment and valid UTF-8 within 16 KiB and the configured file limit. Sketches use the normal private submission, file quota, and marking workflow.
 
+Assignments can also use **Teachable Machine · จำแนกรูปภาพ**. In the student lab, choose the TensorFlow.js export ZIP from an Image Project or paste its hosted Teachable Machine model link. Test with a photo or start the camera, then choose **ส่งโมเดล**. Teachers open **ทดสอบโมเดล** from the student's submission list and give marks through the existing score and feedback form. The lab uses [Teachable Machine's Image export format](https://github.com/googlecreativelab/teachablemachine-community/tree/master/libraries/image).
+
 ## Workflows and rules
 
 - Teachers create or edit an assignment and attach one or more worksheet files. The optional **ชุดกลุ่ม** selector links an open or locked group set from that classroom. Students see their current team and can submit even while unassigned. Uploads and marks remain individual. The gallery can gather that assignment’s eligible 3D files into pavilions using current membership (MOD-007).
@@ -34,6 +36,8 @@ Assignments can select a [Wio Terminal lab preset](REQ-002-wio-terminal-labs.md)
 - Thumbnails share the `/app/uploads/thumbnails` persistent volume. File and student removal stage thumbnails with originals, restore them on database rollback, and let startup reconciliation finish interrupted cleanup.
 - Assignment archival hides work from students while preserving associated files. Earlier models and submissions are never replaced by later uploads.
 - Removing a student from one classroom removes their files only in that classroom; shared Google accounts and records in other classes remain. Individual-file removal and student removal coordinate with uploads, move stored content to `.deleting` before database commit, restore staged content on rollback, and unlink after commit. Missing physical files do not block record deletion.
+- An image model is one private ZIP submission. Classroom validates the topology, labels, and local weight file. The ZIP limit is 25 MiB or the configured file limit, whichever is smaller. Expanded model data is capped at 32 MiB. A hosted import creates a copy of the three model files in a ZIP before submission. Review reads that saved copy.
+- Photos and camera frames are processed on-device in a lazy-loaded TensorFlow.js worker. Camera access starts on request and stops on hide or exit. Teachable Machine submissions count as assignment work and use the shared storage quota. Models are identified by their own media type and appear as ML files in review.
 - Student uploads use the same private storage and UUIDs as teacher files. MOD-007 reuses eligible STL/OBJ model/submission records and saved thumbnails for the classroom gallery through its own membership-checked endpoints.
 - For gallery entry, a `model` or `submission` file on the newest active assignment counts when the linked student uploaded it. Teacher uploads and Blender working files are excluded. The entry gate reevaluates when a submission is removed or assignment activity changes.
 
@@ -47,6 +51,7 @@ Assignments can select a [Wio Terminal lab preset](REQ-002-wio-terminal-labs.md)
 
 ```text
 UI and assignment limits: web/src/ClassroomWork.tsx
+Teachable Machine assignment preview and inference: web/src/TeachableImageLab.tsx, web/src/teachable-image.worker.ts, src/teachable-archive.ts
 Wio workspace and interpreter: web/src/WioLab.tsx, web/src/wio-board.ts, web/src/wio-sketch.ts, src/wio-labs.ts
 Wio preset migration and tests: src/db/migrations/029_wio_terminal_labs.sql, web/src/wio-board.test.ts
 Assessment list and draft/publish controls: web/src/AssignmentAssessment.tsx

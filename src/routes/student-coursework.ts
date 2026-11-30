@@ -1,4 +1,5 @@
 import { wioSketchMediaType, type WioLabId } from "../wio-labs";
+import { teachableImageMediaType } from "../teachable-image";
 import { Elysia, t } from "elysia";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, rm } from "node:fs/promises";
@@ -57,7 +58,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
   .get("/assignments", async ({ request }) => {
     const actor = await requireStudent(request);
     return sql`
-      SELECT a.id AS "assignmentId", a.title, a.instructions, a.wio_lab AS "wioLab",
+      SELECT a.id AS "assignmentId", a.title, a.instructions, a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
         gs.id AS "groupSetId", g.name AS "groupName",
         c.id AS "classroomId", c.name AS "classroomName",
         a.created_at AS "createdAt", q.published_score AS "publishedScore",
@@ -115,10 +116,10 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
   .post("/classrooms/:classroomId/assignments/:assignmentId/files", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireStudent(request);
+    const studentId = await activeMembership(params.classroomId, params.assignmentId, actor.id);
     const valid = await validateStudentUpload(body.file);
     const material = body.materialFile ? await validateMaterialUpload(body.materialFile, body.file.size) : null;
     if (material && (valid.kind !== "model" || !valid.originalName.toLowerCase().endsWith(".obj"))) throw new HttpError(422, "ไฟล์ MTL ใช้คู่กับไฟล์ OBJ เท่านั้น");
-    const studentId = await activeMembership(params.classroomId, params.assignmentId, actor.id);
     const originalName = basename(valid.originalName);
     const id = randomUUID();
     const storageName = id;
@@ -136,8 +137,8 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       if (materialTempPath && body.materialFile) await Bun.write(materialTempPath, body.materialFile);
       await sql.begin(async (tx) => {
         await tx.unsafe("SELECT pg_advisory_xact_lock(870010022)");
-        const [membership] = await tx<{ wioLab: WioLabId | null }[]>`
-          SELECT a.wio_lab AS "wioLab"
+        const [membership] = await tx<{ wioLab: WioLabId | null; teachableImageLab: boolean }[]>`
+          SELECT a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab"
           FROM classroom.students s
           JOIN classroom.classrooms c ON c.id = s.classroom_id
           JOIN classroom.assignments a ON a.classroom_id = c.id
@@ -149,6 +150,9 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         if (!membership) throw new HttpError(404, "ไม่พบงานนี้");
         if (valid.mediaType === wioSketchMediaType && !membership.wioLab) {
           throw new HttpError(422, "ส่งไฟล์ .ino ได้เฉพาะงาน Wio Terminal");
+        }
+        if (valid.mediaType === teachableImageMediaType && !membership.teachableImageLab) {
+          throw new HttpError(422, "ส่งโมเดลนี้ได้เฉพาะงาน Teachable Machine");
         }
         const [usage] = await tx<{ used: string }[]>`
           SELECT ((SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +

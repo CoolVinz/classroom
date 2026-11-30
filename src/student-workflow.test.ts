@@ -1,3 +1,5 @@
+import { syntheticTeachableArchive } from "./test-fixtures/teachable-image";
+import { teachableImageMediaType } from "./teachable-image";
 import { syntheticGLB } from "./test-fixtures/gltf";
 import { describe, expect, spyOn, test } from "bun:test";
 import { JWT, OAuth2Client } from "google-auth-library";
@@ -1309,6 +1311,47 @@ describe("student submission API", () => {
       for (const { id } of sketches) {
         expect((await app.handle(new Request(`http://localhost/api/files/${id}`, { method: "DELETE", headers: teacherHeaders }))).status).toBe(200);
       }
+
+      const modelLab = await app.handle(new Request(assignmentUrl, {
+        method: "POST", headers: { ...teacherHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ title: "Teachable Image Lab", teachableImageLab: true }),
+      }));
+      expect(modelLab.status).toBe(200);
+      const ml = await modelLab.json() as { id: string; teachableImageLab: boolean };
+      expect(ml.teachableImageLab).toBe(true);
+      const bothLabs = await app.handle(new Request(assignmentUrl + "/" + ml.id, {
+        method: "PATCH", headers: { ...teacherHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ wioLab: "buzzer" }),
+      }));
+      expect(bothLabs.status).toBe(422);
+      expect(await (await app.handle(new Request("http://localhost/api/student/assignments", { headers: studentHeaders }))).json())
+        .toContainEqual(expect.objectContaining({ assignmentId: ml.id, teachableImageLab: true }));
+      const archive = await syntheticTeachableArchive();
+      const submitModel = (assignment: string, data: Blob = archive) => {
+        const body = new FormData();
+        body.set("file", data, "image-model.zip");
+        return app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${assignment}/files`, {
+          method: "POST", headers: studentHeaders, body,
+        }));
+      };
+      expect((await submitModel(assignmentA)).status).toBe(422);
+      expect((await submitModel(ml.id, new Blob(["Malformed ZIP"]))).status).toBe(422);
+      const goodModel = await submitModel(ml.id);
+      expect(goodModel.status).toBe(200);
+      const savedModel = await goodModel.json() as { id: string; mediaType: string };
+      expect(savedModel.mediaType).toBe(teachableImageMediaType);
+      const [modelRow] = await sql`SELECT kind, student_id FROM classroom.files WHERE id = ${savedModel.id}`;
+      expect(modelRow).toEqual({ kind: "submission", student_id: studentA });
+      const ownerModel = await app.handle(new Request(`http://localhost/api/files/${savedModel.id}/content`, { headers: teacherHeaders }));
+      expect(ownerModel.headers.get("content-disposition")).toMatch(/^attachment/);
+      expect(new Uint8Array(await ownerModel.arrayBuffer())).toEqual(new Uint8Array(await archive.arrayBuffer()));
+      expect((await app.handle(new Request(`http://localhost/api/student/files/${savedModel.id}/content`, { headers: peerHeaders }))).status).toBe(404);
+      expect((await app.handle(new Request(`http://localhost/api/files/${savedModel.id}/content`, { headers: { cookie: `classroom_session=${otherTeacherToken}` } }))).status).toBe(404);
+      const removedModel = await app.handle(new Request(`http://localhost/api/files/${savedModel.id}`, { method: "DELETE", headers: teacherHeaders }));
+      expect(removedModel.status).toBe(200);
+      expect(await removedModel.json()).toEqual({ ok: true, cleanupPending: false });
+      expect(await Bun.file(resolve(uploadDir, savedModel.id)).exists()).toBe(false);
+      await sql`DELETE FROM classroom.assignments WHERE id = ${ml.id}`;
 
       const form = new FormData();
       form.set("file", new File(["%PDF-1.7\nstudent work"], "work.pdf", { type: "application/pdf" }));

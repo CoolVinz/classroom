@@ -38,6 +38,7 @@ function hasTwoDecimalPlaces(value: number) {
 }
 
 const wioLab = t.Optional(t.Nullable(t.Union(wioLabIds.map((id) => t.Literal(id)))));
+const teachableImageLab = t.Optional(t.Boolean());
 const groupSetId = t.Optional(t.Nullable(t.String({ format: "uuid" })));
 
 async function verifyGroupSet(tx: postgres.TransactionSql, classroomId: string, id: string) {
@@ -51,7 +52,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
     return sql`
-      SELECT a.id, a.title, a.instructions, a.wio_lab AS "wioLab", a.group_set_id AS "groupSetId", a.max_score AS "maxScore", a.archived_at IS NOT NULL AS archived,
+      SELECT a.id, a.title, a.instructions, a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.max_score AS "maxScore", a.archived_at IS NOT NULL AS archived,
         a.created_at AS "createdAt", COUNT(f.id) FILTER (WHERE f.kind <> 'working')::int AS "fileCount"
       FROM classroom.assignments a
       LEFT JOIN classroom.files f ON f.assignment_id = a.id
@@ -65,26 +66,32 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     await ownedClassroom(params.classroomId, actor.id);
     const maxScore = body.maxScore ?? 100;
     if (!hasTwoDecimalPlaces(maxScore)) throw new HttpError(422, "คะแนนเต็มต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
+    if (body.teachableImageLab && body.wioLab) throw new HttpError(422, "เลือกแล็บได้หนึ่งรูปแบบต่องาน");
     return sql.begin(async (tx) => {
       if (body.groupSetId) await verifyGroupSet(tx, params.classroomId, body.groupSetId);
       const [assignment] = await tx`
-        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, group_set_id)
-        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.groupSetId ?? null})
-        RETURNING id, title, instructions, wio_lab AS "wioLab", group_set_id AS "groupSetId", max_score AS "maxScore", created_at AS "createdAt"`;
+        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id)
+        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null})
+        RETURNING id, title, instructions, wio_lab AS "wioLab", teachable_image_lab AS "teachableImageLab",
+          group_set_id AS "groupSetId", max_score AS "maxScore", created_at AS "createdAt"`;
       return assignment;
     });
-  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, groupSetId }) })
+  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId }) })
   .patch("/classrooms/:classroomId/assignments/:assignmentId", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
     await sql.begin(async (tx) => {
-      const [assignment] = await tx<{ groupSetId: string | null }[]>`
-        SELECT a.group_set_id AS "groupSetId" FROM classroom.assignments a
+      const [assignment] = await tx<{ groupSetId: string | null; wioLab: string | null; teachableImageLab: boolean }[]>`
+        SELECT a.group_set_id AS "groupSetId", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab"
+        FROM classroom.assignments a
         JOIN classroom.classrooms c ON c.id = a.classroom_id
         WHERE a.id = ${params.assignmentId} AND a.classroom_id = ${params.classroomId}
           AND c.owner_id = ${actor.id} AND c.archived_at IS NULL
           AND (${body.archived === false} OR a.archived_at IS NULL) FOR UPDATE OF a`;
       if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
+      const nextWioLab = body.wioLab === undefined ? assignment.wioLab : body.wioLab;
+      const nextTeachableLab = body.teachableImageLab ?? assignment.teachableImageLab;
+      if (nextTeachableLab && nextWioLab) throw new HttpError(422, "เลือกแล็บได้หนึ่งรูปแบบต่องาน");
       if (body.groupSetId && body.groupSetId !== assignment.groupSetId) {
         await verifyGroupSet(tx, params.classroomId, body.groupSetId);
       }
@@ -100,7 +107,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         UPDATE classroom.assignments SET
           title = COALESCE(${body.title === undefined ? null : cleanText(body.title, 120)}, title),
           instructions = COALESCE(${body.instructions ?? null}, instructions),
-          wio_lab = CASE WHEN ${body.wioLab !== undefined} THEN ${body.wioLab ?? null} ELSE wio_lab END,
+          wio_lab = ${nextWioLab}, teachable_image_lab = ${nextTeachableLab},
           max_score = COALESCE(${body.maxScore ?? null}, max_score),
           group_set_id = ${body.groupSetId === undefined ? assignment.groupSetId : body.groupSetId},
           archived_at = CASE WHEN ${body.archived === undefined} THEN archived_at
@@ -109,7 +116,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       `;
     });
     return { ok: true };
-  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, groupSetId, archived: t.Optional(t.Boolean()) }) })
+  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId, archived: t.Optional(t.Boolean()) }) })
   .get("/classrooms/:classroomId/assignments/:assignmentId/assessments", async ({ params, query, request }) => {
     const actor = await requireActor(request);
     await ownedAssignment(params.classroomId, params.assignmentId, actor.id, true);
