@@ -1,6 +1,17 @@
-export type ActivityKind = "quiz" | "discussion" | "poll" | "word-cloud";
+export type ActivityKind = "quiz" | "discussion" | "poll" | "word-cloud" | "mystery-box" | "reaction-sprint";
 export type PollMode = "private" | "walk";
 export type PollSnapshot = { mode: PollMode; choices: string[] };
+export type ReactionSelection = "first" | "last";
+export type ReactionResult = { studentId: string; reactionMs: number; falseStart: boolean };
+
+export function chooseReactionWinner(results: ReactionResult[], selection: ReactionSelection,
+  chooseTie: (students: string[]) => string = (students) => students[Math.floor(Math.random() * students.length)]): string | null {
+  const valid = results.filter((result) => !result.falseStart);
+  if (!valid.length) return null;
+  const edge = valid.reduce((best, result) => selection === "first"
+    ? Math.min(best, result.reactionMs) : Math.max(best, result.reactionMs), valid[0].reactionMs);
+  return chooseTie(valid.filter((result) => result.reactionMs === edge).map((result) => result.studentId));
+}
 export type CloudTerm = { text: string; count: number };
 
 export function termKey(text: string) {

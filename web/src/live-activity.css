@@ -83,6 +83,17 @@
   box-shadow: inset 0 -6px #0002;
 }
 .live-zone.is-correct { outline: 3px solid #175d36; }
+.live-mystery-box {
+  position: absolute; z-index: 4; transform: translate(-50%,-50%); width: clamp(28px, 5vw, 44px); height: clamp(28px, 5vw, 44px);
+  padding: 0; border: 2px solid #fff; border-radius: .7rem; background: #a76125; box-shadow: 0 4px 0 #70401f,0 5px 10px #2343;
+  font-size: clamp(1rem,3vw,1.7rem); cursor: pointer;
+}
+.live-mystery-box:disabled { opacity: 1; cursor: default; }
+.live-mystery-box:not(:disabled) { outline: 3px solid #f4d36a; }
+.live-game-action { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .6rem; padding: .65rem; text-align: center; }
+.live-game-action p { margin: 0; }
+.live-game-action small { color: #4a655a; }
+.live-sprint-signal { display: block; width: 100%; color: #166c46; font-size: clamp(1.4rem,5vw,2.4rem); text-align: center; }
 .live-avatar {
   pointer-events: none;
   position: absolute;

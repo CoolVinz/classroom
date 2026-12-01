@@ -7,13 +7,18 @@ export const liveActivityPath = (id: string) => "/activities/live/" + id;
 const labels: Record<string, string> = {
   lobby: "รอเริ่ม", answering: "กำลังตอบ", revealed: "เฉลยแล้ว", discussion: "กำลังระดมความคิด", finished: "เสร็จแล้ว", cancelled: "ยกเลิก",
 };
-export const livePhaseLabel = (phase: string) => labels[phase] ?? phase;
+export const livePhaseLabel = (phase: string, kind?: ActivityKind) => kind === "mystery-box" && phase === "discussion" ? "กำลังเปิดกล่อง"
+  : kind === "reaction-sprint" && phase === "answering" ? "กำลังแข่ง" : labels[phase] ?? phase;
 export type LiveActivityLink = { id: string; title: string; kind: ActivityKind; phase: string; createdAt: string; classroomId?: string; classroomName?: string; lessonTitle?: string | null; includeInGradebook?: boolean };
 const kindLabels: Record<ActivityKind, string> = {
   quiz: "เดินตอบแบบทดสอบ", discussion: "ระดมความคิดและสรุปบทเรียน", poll: "โหวตสด", "word-cloud": "กลุ่มคำสด",
+  "mystery-box": "เดินเปิดกล่องสุ่ม", "reaction-sprint": "วิ่งแข่งวัดปฏิกิริยา",
 };
 export const liveActivityKindLabel = (kind: ActivityKind) => kindLabels[kind];
-const historyActions: Record<ActivityKind, string> = { quiz: "ดูคะแนน", discussion: "อ่านสรุป", poll: "ดูผลโหวต", "word-cloud": "ดูกลุ่มคำ" };
+const historyActions: Record<ActivityKind, string> = {
+  quiz: "ดูคะแนน", discussion: "อ่านสรุป", poll: "ดูผลโหวต", "word-cloud": "ดูกลุ่มคำ",
+  "mystery-box": "ดูผลกล่องสุ่ม", "reaction-sprint": "ดูผลการแข่งขัน",
+};
 type Named = { id: string; title: string };
 type ActivityList = { activities: LiveActivityLink[]; quizzes: Named[]; lessons: Named[] };
 const message = (reason: unknown) => reason instanceof Error ? reason.message : "โหลดกิจกรรมสดไม่สำเร็จ";
@@ -52,7 +57,7 @@ export function LiveActivityLinks({ classroomId, lessonId }: { classroomId?: str
   return <section className="panel live-links"><h2>กิจกรรมสด</h2>
     {error && <p className="notice" role="alert">{error}</p>}
     <div>{items.map((activity) => <a key={activity.id} className="live-link" href={liveActivityPath(activity.id)}>
-      <strong>{activity.title}</strong><small>{activity.classroomName} · {livePhaseLabel(activity.phase)}</small>
+      <strong>{activity.title}</strong><small>{activity.classroomName} · {livePhaseLabel(activity.phase, activity.kind)}</small>
       <span>{activity.phase === "finished" ? historyActions[activity.kind] : "เข้าร่วม"} ↗</span>
     </a>)}</div>
   </section>;
@@ -69,6 +74,8 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
   const [seconds, setSeconds] = useState("30");
   const [pollMode, setPollMode] = useState<PollMode>("private");
   const [pollChoices, setPollChoices] = useState(["", ""]);
+  const [surpriseMessages, setSurpriseMessages] = useState("บอกคำชมเพื่อนหนึ่งคน\nทำท่าเต้น 5 วินาที\nเล่าเรื่องที่วันนี้ภูมิใจ\nเลือกเพลงที่ชอบมา 1 เพลง\nทุกคนปรบมือให้คุณ\nยืดเส้นยืดสายก่อนเรียนต่อ");
+  const [selection, setSelection] = useState<"first" | "last">("last");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -89,6 +96,8 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
         kind, title, quizId: kind === "quiz" ? quizId : undefined, prompt: kind === "quiz" ? undefined : prompt,
         lessonId: lessonId || undefined, questionSeconds: kind === "quiz" || kind === "poll" ? Number(seconds) : undefined,
         ...(kind === "poll" && { pollMode, pollChoices }),
+        ...(kind === "mystery-box" && { surpriseMessages: surpriseMessages.split("\n").map((item) => item.trim()).filter(Boolean) }),
+        ...(kind === "reaction-sprint" && { selection }),
       }) });
       window.location.assign(liveActivityPath(id));
     } catch (reason) { setError(message(reason)); }
@@ -111,7 +120,7 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
         </select></label>}
         <label>{kind === "quiz" ? "ชื่อกิจกรรม (ไม่บังคับ)" : "ชื่อกิจกรรม"}
           <input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={120} required={kind !== "quiz"}/></label>
-        {kind !== "quiz" && <label>{kind === "poll" ? "คำถามโหวต" : "คำถามชวนคิด"}<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={1000} required/></label>}
+        {["discussion", "poll", "word-cloud"].includes(kind) && <label>{kind === "poll" ? "คำถามโหวต" : "คำถามชวนคิด"}<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={1000} required/></label>}
         {(kind === "quiz" || kind === "poll") && <label>{kind === "poll" ? "เวลาโหวต (วินาที)" : "เวลาต่อข้อ (วินาที)"}
           <input value={seconds} type="number" min={10} max={120} required onChange={(event) => setSeconds(event.target.value)}/></label>}
         {kind === "poll" && <>
@@ -129,6 +138,12 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
             {pollChoices.length < 8 && <button type="button" className="text-button" onClick={() => setPollChoices((choices) => [...choices, ""])}>＋ เพิ่มตัวเลือก</button>}
           </fieldset>
         </>}
+        {kind === "mystery-box" && <label>ข้อความเซอร์ไพรส์ (หนึ่งข้อความต่อบรรทัด)
+          <textarea rows={7} value={surpriseMessages} onChange={(event) => setSurpriseMessages(event.target.value)} maxLength={7300} required/>
+          <small>นักเรียนแต่ละคนเปิดได้หนึ่งกล่อง ข้อความสุ่มซ้ำได้</small></label>}
+        {kind === "reaction-sprint" && <label>เลือกผู้ชนะ<select value={selection} onChange={(event) => setSelection(event.target.value as "first" | "last")}>
+          <option value="last">คนสุดท้ายที่กดทัน</option><option value="first">คนแรกที่กดทัน</option>
+        </select><small>คนที่กดก่อนสัญญาณเริ่มจะถูกบันทึกว่าออกตัวก่อน</small></label>}
         <label>เชื่อมกับบทเรียน<select value={lessonId} onChange={(event) => setLessonId(event.target.value)}>
           <option value="">ไม่เชื่อมบทเรียน</option>{data.lessons.map((lesson) => <option key={lesson.id} value={lesson.id}>{lesson.title}</option>)}
         </select></label>
@@ -136,7 +151,7 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
       </form>}
     {!!data?.activities.length && <div className="live-history"><h3>ประวัติกิจกรรม</h3>
       {data.activities.map((activity) => <a className="live-link" key={activity.id} href={liveActivityPath(activity.id)}>
-        <strong>{activity.title}</strong><small>{livePhaseLabel(activity.phase)}{activity.includeInGradebook ? " · อยู่ในสมุดคะแนน" : ""}</small><span>เปิด ↗</span></a>)}
+        <strong>{activity.title}</strong><small>{livePhaseLabel(activity.phase, activity.kind)}{activity.includeInGradebook ? " · อยู่ในสมุดคะแนน" : ""}</small><span>เปิด ↗</span></a>)}
     </div>}
   </section>;
 }

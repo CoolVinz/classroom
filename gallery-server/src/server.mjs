@@ -1031,7 +1031,7 @@ class ClassroomGallery extends Room {
 const gameServer = new Server({
   express: (app) => {
     app.get("/__gallery_protocol", (_request, response) => response.type("text").send("team-exhibition-v1"));
-    app.get("/__live_activity_protocol", (_request, response) => response.type("text").send("live-activity-v2"));
+    app.get("/__live_activity_protocol", (_request, response) => response.type("text").send("live-activity-v3"));
   },
 });
 gameServer.define("classroom", ClassroomGallery).filterBy(["classroomId"]);

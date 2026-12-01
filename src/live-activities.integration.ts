@@ -11,7 +11,7 @@ import { Elysia } from "elysia";
 import { activitySpawn, choiceZones, zoneCenter, zoneChoice } from "../gallery-server/src/live-activity-layout.mjs";
 
 const database = process.env.CLASSROOM_TEST_DATABASE_URL;
-test.skipIf(!database)("hosts live quizzes, discussions, private and walking polls, and moderated word clouds", async () => {
+test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mystery boxes, and reaction sprints", async () => {
   process.env.DATABASE_URL = database!;
   process.env.DATABASE_SSL = "disable";
   process.env.APP_URL = "http://localhost:3000";
@@ -276,6 +276,53 @@ test.skipIf(!database)("hosts live quizzes, discussions, private and walking pol
     expect(await read(firstToken, cloudPath)).toMatchObject({ phase: "finished", recap: null, terms: [{ text: "การเขียน โค้ด", count: 2 }] });
     expect(await read(studentTokens[50], `/student/live-activities?lessonId=${lesson}`)).toContainEqual(expect.objectContaining({ id: cloud.id }));
 
+    const mystery = await read(hostToken, createPath, "POST", { kind: "mystery-box", title: "Synthetic boxes", surpriseMessages: ["ขยับตัว", "ชมเพื่อน"] });
+    const mysteryPath = "/live-activities/" + mystery.id;
+    const { room: boxHunter } = await connect(firstToken, mystery.id);
+    await command("open", undefined, mysteryPath);
+    await waitFor(() => boxHunter.state?.phase === "discussion" && boxHunter.state.boxes?.size === 50);
+    boxHunter.send("open-box", { boxId: "1" });
+    await waitFor(async () => (await read(firstToken, mysteryPath)).gameResult?.result?.surprise);
+    const boxResult = await read(firstToken, mysteryPath);
+    expect(["ขยับตัว", "ชมเพื่อน"]).toContain(boxResult.gameResult.result.surprise);
+    expect((await read(hostToken, mysteryPath)).gameProgress).toBe(1);
+    await command("finish", undefined, mysteryPath);
+    expect((await read(hostToken, mysteryPath + "/results")).find((row: { id: string }) => row.id === studentRows[0].id).result.surprise)
+      .toBe(boxResult.gameResult.result.surprise);
+
+    const sprint = await read(hostToken, createPath, "POST", { kind: "reaction-sprint", title: "Synthetic sprint", selection: "last" });
+    const sprintPath = "/live-activities/" + sprint.id;
+    const { room: firstRunner } = await connect(firstToken, sprint.id);
+    const { room: secondRunner } = await connect(secondToken, sprint.id);
+    const { room: earlyRunner } = await connect(studentTokens[2], sprint.id);
+    await command("open", undefined, sprintPath);
+    await waitFor(() => earlyRunner.state?.phase === "answering");
+    earlyRunner.send("reaction");
+    await waitFor(async () => (await sql`SELECT result FROM classroom.live_activity_game_results WHERE activity_id=${sprint.id}`)
+      .some((row) => row.result.falseStart));
+    const { room: lateRunner } = await connect(studentTokens[3], sprint.id);
+    await waitFor(() => lateRunner.state?.phase === "answering");
+    expect(await read(studentTokens[3], sprintPath)).toMatchObject({ raceEligible: false });
+    lateRunner.send("reaction");
+    await Bun.sleep(100);
+    expect(await sql`SELECT 1 FROM classroom.live_activity_game_results WHERE activity_id=${sprint.id} AND student_id=${studentRows[3].id}`).toHaveLength(0);
+    await sql`UPDATE classroom.live_activities SET game_signal_at=clock_timestamp()-INTERVAL '200 milliseconds',
+      deadline=clock_timestamp()+INTERVAL '5 seconds' WHERE id=${sprint.id}`;
+    await waitFor(() => firstRunner.state?.signalAt && secondRunner.state?.phase === "answering");
+    firstRunner.send("reaction");
+    await waitFor(async () => (await sql`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results
+      WHERE activity_id=${sprint.id} AND student_id=${studentRows[0].id}`).some((row) => row.count === 1));
+    await Bun.sleep(120);
+    secondRunner.send("reaction");
+    await waitFor(async () => (await sql`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results
+      WHERE activity_id=${sprint.id} AND student_id IN (${studentRows[0].id},${studentRows[1].id})`).some((row) => row.count === 2));
+    expect(await read(studentTokens[2], sprintPath)).toMatchObject({ gameResult: { result: { falseStart: true } } });
+    await sql`UPDATE classroom.live_activities SET deadline=clock_timestamp()-INTERVAL '1 second' WHERE id=${sprint.id}`;
+    const sprintResult = await read(firstToken, sprintPath);
+    expect(sprintResult).toMatchObject({ phase: "finished", raceSelection: "last", gameOutcome: { selectedStudentId: studentRows[1].id } });
+    const rankings = await read(hostToken, sprintPath + "/results");
+    expect(rankings.find((row: { id: string }) => row.id === studentRows[1].id).selected).toBe(true);
+
     await deleteSession(firstToken);
     expect((await request(firstToken, discussionPath)).status).toBe(401);
     if (contributor.connection.isOpen) await contributor.leave().catch(() => {});
@@ -303,4 +350,4 @@ test.skipIf(!database)("hosts live quizzes, discussions, private and walking pol
     await sql.end();
     await rm(root, { recursive: true, force: true });
   }
-}, 40000);
+}, 70000);

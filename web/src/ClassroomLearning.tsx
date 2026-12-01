@@ -55,7 +55,7 @@ export function ClassroomLearning({ classroomId, openItem, openLive }: {
             open: () => openItem({ kind: "worksheets", id: round.worksheetId, roundId: round.id }),
           }))}/>
           <LearningList title="กิจกรรมสด" rows={live.activities.map((activity) => ({
-            ...activity, detail: [liveActivityKindLabel(activity.kind), livePhaseLabel(activity.phase), learningDate(activity.createdAt),
+            ...activity, detail: [liveActivityKindLabel(activity.kind), livePhaseLabel(activity.phase, activity.kind), learningDate(activity.createdAt),
               activity.lessonTitle && "บทเรียน " + activity.lessonTitle].filter(Boolean).join(" · "),
             open: () => openLive(activity.id),
           }))}/>

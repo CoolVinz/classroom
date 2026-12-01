@@ -16,10 +16,18 @@ type Activity = {
   prompt: string | null; recap: string | null; ideas: Idea[];
   poll: (PollSnapshot & { counts: number[] | null; voted: number | null }) | null;
   terms: CloudTerm[];
+  gameSettings: { surpriseMessages?: string[]; selection?: "first" | "last" } | null;
+  raceSelection: "first" | "last" | null;
+  raceEligible: boolean;
+  gameSignalAt: string | null;
+  gameOutcome: { selectedStudentId: string | null; selectedDisplayName?: string | null } | null;
+  gameResult: { result: { surprise?: string; falseStart?: boolean; reactionMs?: number }; receivedAt: string } | null;
+  gameProgress: number | null;
   question: { id: string; prompt: string; imageId: string | null; points: number; choices: QuizChoice[] } | null;
   reveal: { correctChoiceId: string | null; explanation: string; counts: number[] } | null;
 };
-type Result = { id: string; displayName: string; studentNumber: number | null; joined: boolean; score: number | null };
+type Result = { id: string; displayName: string; studentNumber: number | null; joined: boolean; score: number | null;
+  selected?: boolean; result?: { surprise?: string; falseStart?: boolean; reactionMs?: number }; receivedAt?: string };
 const reasonText = (reason: unknown) => reason instanceof Error ? reason.message : "ทำรายการไม่สำเร็จ";
 const isEnded = (activity: Activity) => activity.phase === "finished" || activity.phase === "cancelled";
 
@@ -95,15 +103,17 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
     return () => { controller.abort(); clearTimeout(timer); };
   }, [path, refresh]);
 
-  const finishedQuiz = activity?.phase === "finished" && activity.kind === "quiz" && activity.teacher;
+  const finishedResults = activity?.phase === "finished" && activity.teacher
+    && ["quiz", "mystery-box", "reaction-sprint"].includes(activity.kind);
   useEffect(() => {
-    if (!finishedQuiz) return;
+    if (!finishedResults) return;
     const controller = new AbortController();
+    setResults(null);
     void api<Result[]>(path + "/results", { signal: controller.signal }).then((value) => {
       if (!controller.signal.aborted) setResults(value);
     }).catch((reason) => { if (!controller.signal.aborted) setActionError(reasonText(reason)); });
     return () => controller.abort();
-  }, [finishedQuiz, path, refresh]);
+  }, [finishedResults, path, refresh]);
 
   async function mutate(suffix: string, method: string, body: object) {
     if (busy) return false;
@@ -153,10 +163,26 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
   const backLink = returnToClassroom
     ? <button className="text-button" type="button" onClick={returnToClassroom}>← กลับห้องเรียน</button>
     : <a href="/">← ห้องเรียน</a>;
+  const orderedGameResults = results && activity?.kind === "reaction-sprint" ? [...results].sort((left, right) => {
+    const leftValid = left.result && !left.result.falseStart && Number.isFinite(left.result.reactionMs);
+    const rightValid = right.result && !right.result.falseStart && Number.isFinite(right.result.reactionMs);
+    if (leftValid !== rightValid) return leftValid ? -1 : 1;
+    if (leftValid && rightValid) return left.result!.reactionMs! - right.result!.reactionMs!;
+    return (left.studentNumber ?? Number.MAX_SAFE_INTEGER) - (right.studentNumber ?? Number.MAX_SAFE_INTEGER);
+  }) : results;
+  const raceRanks = new Map<string, number>();
+  let lastReactionMs: number | undefined;
+  let lastRank = 0;
+  for (const row of orderedGameResults ?? []) {
+    if (!row.result || row.result.falseStart || !Number.isFinite(row.result.reactionMs)) continue;
+    if (row.result.reactionMs !== lastReactionMs) lastRank++;
+    lastReactionMs = row.result.reactionMs;
+    raceRanks.set(row.id, lastRank);
+  }
   return <main className="live-page">
     <header className="live-header"><div>{backLink}<small>{activity?.classroomName ?? "กิจกรรมสด"}</small>
       <h1>{activity?.title ?? "ห้องกิจกรรม"}</h1></div>
-      {activity && <span className="live-phase">{livePhaseLabel(activity.phase)}</span>}</header>
+      {activity && <span className="live-phase">{livePhaseLabel(activity.phase, activity.kind)}</span>}</header>
     {student && <div className="live-attendance"><StudentAttendance/></div>}
     {loadError && <p className="notice" role="alert">{loadError} <button className="text-button" onClick={() => setRefresh((value) => value + 1)}>ลองโหลดใหม่</button></p>}
     {actionError && <p className="notice" role="alert">{actionError}</p>}
@@ -165,7 +191,7 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
         <div className="live-host-actions">
           <button className="button button-quiet" onClick={() => void copyLink()}>คัดลอกลิงก์เข้าห้อง</button>
           {activity.phase === "lobby" && <button className="button button-primary" disabled={busy} onClick={() => command(activity.kind === "quiz" ? "next" : "open")}>เริ่มกิจกรรม</button>}
-          {activity.phase === "answering" && <button className="button button-primary" disabled={busy} onClick={() => command("lock")}>{poll ? "ปิดโหวต" : "ล็อกและเฉลย"}</button>}
+          {activity.phase === "answering" && activity.kind !== "reaction-sprint" && <button className="button button-primary" disabled={busy} onClick={() => command("lock")}>{poll ? "ปิดโหวต" : "ล็อกและเฉลย"}</button>}
           {activity.phase === "revealed" && <button className="button button-primary" disabled={busy} onClick={() => command(activity.questionIndex + 1 < activity.questionCount ? "next" : "finish")}>
             {activity.questionIndex + 1 < activity.questionCount ? "ข้อถัดไป" : "จบแบบทดสอบ"}</button>}
           <button className="button button-quiet" disabled={busy} onClick={() => command("cancel")}>ยกเลิกกิจกรรม</button>
@@ -175,6 +201,17 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
       </section>}
       {activity.phase === "lobby" && <section className="panel live-card">
         <h2>ห้องรอ</h2><p>{activity.teacher ? "เปิดลิงก์ให้นักเรียน แล้วเริ่มกิจกรรมเมื่อทุกคนพร้อม" : "เดินเล่นกับเพื่อนระหว่างรอครูเริ่มกิจกรรม"}</p>
+        {activity.kind === "reaction-sprint" && <p>กติกา {activity.raceSelection === "first" ? "คนแรกที่กดทันเป็นผู้ชนะ" : "คนสุดท้ายที่กดทันเป็นผู้ชนะ"}</p>}
+      </section>}
+      {activity.kind === "mystery-box" && activity.phase === "discussion" && <section className="panel live-card">
+        <h2>ตามหากล่องเซอร์ไพรส์</h2><p>{activity.teacher
+          ? `เปิดแล้ว ${activity.gameProgress ?? 0} กล่อง · นักเรียนเปิดได้คนละหนึ่งกล่อง`
+          : "เดินเข้าไปใกล้กล่อง แตะกล่องหรือกดปุ่มเปิดเพื่อรับข้อความเซอร์ไพรส์"}</p>
+        {activity.teacher && <button className="button button-quiet" disabled={busy} onClick={() => command("finish")}>จบเกม</button>}
+      </section>}
+      {activity.kind === "reaction-sprint" && activity.phase === "answering" && <section className="panel live-card">
+        <h2>วิ่งแข่งวัดปฏิกิริยา</h2>
+        <p>{activity.raceSelection === "first" ? "คนแรกที่กดหลังสัญญาณชนะ" : "คนสุดท้ายที่กดหลังสัญญาณก่อนหมดเวลาชนะ"} · กดก่อนสัญญาณถือว่าออกตัวก่อน · มีเวลา 5 วินาทีหลังสัญญาณ</p>
       </section>}
       {question && <section className="panel live-card live-question">
         <div><small>ข้อ {activity.questionIndex + 1} / {activity.questionCount} · {question.points} คะแนน</small>
@@ -189,7 +226,16 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
       </section>}
       {!isEnded(activity) && <LiveActivityArena id={id} path={path} questionIndex={activity.questionIndex} teacher={activity.teacher}
         answering={activity.phase === "answering" && choices.length > 0} choices={choices} correctChoiceId={activity.reveal?.correctChoiceId}
-        selected={activity.selected} walkPoll={walkPoll}/>}
+        selected={activity.selected} walkPoll={walkPoll} gameKind={activity.kind} gamePhase={activity.phase}
+        gameResult={activity.gameResult} signalAt={activity.gameSignalAt} deadline={activity.deadline} serverOffset={offset.current}
+        raceEligible={activity.raceEligible}/>}
+      {activity.kind === "mystery-box" && activity.phase === "finished" && <section className="panel live-card"><h2>ผลกล่องเซอร์ไพรส์</h2>
+        {activity.gameResult ? <p>🎉 {activity.gameResult.result.surprise}</p> : <p>เกมจบแล้ว</p>}</section>}
+      {activity.kind === "reaction-sprint" && activity.phase === "finished" && <section className="panel live-card"><h2>ผลการแข่งขัน</h2>
+        <p>{activity.gameOutcome?.selectedDisplayName ? `ผู้ชนะ: ${activity.gameOutcome.selectedDisplayName}` : "ไม่มีผู้เข้าเส้นชัย"}</p>
+        <p className="muted">เวลาเครือข่ายอาจมีผลต่อผลการกดตอบสนอง</p>
+        {activity.gameResult && <p>{activity.gameResult.result.falseStart ? "คุณออกตัวก่อนสัญญาณ" : `เวลาของคุณ ${activity.gameResult.result.reactionMs ?? "—"} มิลลิวินาที`}</p>}
+      </section>}
       {poll?.mode === "private" && activity.phase === "answering" && <section className="panel live-card" aria-label="ตัวเลือกโหวต">
         <div className="live-options live-private-options">{poll.choices.map((choice, index) => <button type="button" key={index}
           disabled={activity.teacher || !activity.joined || busy} aria-pressed={activity.selected === index}
@@ -232,6 +278,18 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
           {results ? <div className="table-wrap"><table className="data-table"><thead><tr><th>เลขที่</th><th>นักเรียน</th><th>คะแนน</th></tr></thead>
             <tbody>{results.map((row) => <tr key={row.id}><td>{row.studentNumber ?? "—"}</td><td>{row.displayName}</td><td>{row.joined ? row.score ?? "—" : "ไม่ได้เข้าร่วม"}</td></tr>)}</tbody></table></div>
             : <p className="muted">กำลังโหลดผล…</p>}</>}
+      </section>}
+      {activity.teacher && activity.phase === "finished" && ["mystery-box", "reaction-sprint"].includes(activity.kind) && <section className="panel live-card">
+        <h2>{activity.kind === "mystery-box" ? "ผลกล่องเซอร์ไพรส์" : "อันดับปฏิกิริยา"}</h2>
+        {orderedGameResults ? <div className="table-wrap"><table className="data-table"><thead><tr>{activity.kind === "reaction-sprint" && <th>อันดับ</th>}<th>เลขที่</th><th>นักเรียน</th>
+          {activity.kind === "mystery-box" ? <th>ข้อความที่ได้รับ</th> : <th>ผลและเวลา</th>}
+          {activity.kind === "reaction-sprint" && <th>สถานะ</th>}</tr></thead><tbody>{orderedGameResults.map((row, index) => <tr key={row.id}>
+            {activity.kind === "reaction-sprint" && <td>{raceRanks.get(row.id) ?? "—"}</td>}
+            <td>{row.studentNumber ?? "—"}</td><td>{row.displayName}</td>
+            {activity.kind === "mystery-box" ? <td>{row.result?.surprise ?? "ยังไม่ได้เปิด"}</td>
+              : <td>{row.result?.falseStart ? "ออกตัวก่อน" : row.result ? `${row.result.reactionMs} มิลลิวินาที` : "ไม่มีผลตอบสนอง"}</td>}
+            {activity.kind === "reaction-sprint" && <td>{row.selected ? "🏆 ผู้ชนะ" : row.joined ? "เข้าร่วม" : "ไม่ได้เข้าร่วม"}</td>}
+          </tr>)}</tbody></table></div> : <p className="muted">กำลังโหลดผล…</p>}
       </section>}
       {activity.phase === "cancelled" && <section className="panel live-card"><h2>กิจกรรมถูกยกเลิก</h2>{backLink}</section>}
     </>}

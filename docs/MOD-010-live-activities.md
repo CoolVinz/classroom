@@ -4,7 +4,7 @@
 **Coupling:** HIGH
 **Risk:** HIGH
 
-Teachers open **กิจกรรมสด** under a classroom and choose a published quiz, discussion, poll, or word cloud. The room link is shareable with its roster. Students can also join from their classroom or a linked assigned lesson. The 2D room uses saved gallery appearances, keyboard and touch movement, and a button for each answer area. It supports 50 students and one owning teacher.
+Teachers open **กิจกรรมสด** under a classroom and choose a published quiz, discussion, poll, word cloud, mystery box, or reaction sprint. The room link is shareable with its roster. Students can also join from their classroom or a linked assigned lesson. The 2D room uses saved gallery appearances, keyboard and touch movement, and a button for each answer area. It supports 50 students and one owning teacher.
 
 The **บทเรียนและกิจกรรม** lists group live sessions by classroom and show the session type and status. Teachers can open the host screen and return to the originating classroom tab.
 
@@ -13,14 +13,16 @@ The **บทเรียนและกิจกรรม** lists group live ses
 - Each discussion accepts up to three short text ideas per student. Teachers see authors and may approve or hide any idea. Classmates see approved ideas without author names. The session closes when the teacher publishes a recap. The recap remains in class history and in the lesson if it is still assigned.
 - A poll has one question, two to eight text choices, and a 10–120 second timer with a 30-second default. Private buttons store the student's own vote via HTTP and leave avatar movement independent. Walk-to-vote uses Colyseus answer areas. Students can change or clear a vote until the deadline or host closure. The host sees turnout, and classmates see totals and percentages after close. The locked tally stays in class and lesson history and does not count toward grades.
 - A word cloud accepts up to three distinct words or phrases of up to 40 characters per student. The count groups whole approved phrases by Unicode normalization, case, and spacing. Teachers review named contributions. The class sees anonymous approved terms with a count list. Closing preserves the cloud and any optional recap. Teachers can hide terms later.
-- A classroom has one active activity at a time. Teachers can cancel an unfinished session. Quiz trash cancels active sessions and hides history. Restoration restores finished history, and permanent quiz deletion removes sessions and their results. Roster removal cascades to that student's participation, choices, and ideas in that class.
+- A mystery box game uses the teacher's list of two to forty Thai surprise messages, with a starter list by default. Students walk within range of a shared box and open one per activity. The claimed box disappears and another appears after a short delay. The server records one private result per student, survives reconnects, and shows teachers the claim count and roster results. The teacher ends the game.
+- A reaction sprint uses a three-second countdown plus a random pause, then accepts one server-timed reaction per student for five seconds. Teachers choose **First** or **Last**, defaulting to **Last**. A press before the signal counts as a false start. Students who join after the start can watch but cannot enter that round. Tied reaction times select one winner at random. Results retain the full roster and ordered reaction times. Network latency can affect the result.
+- A classroom has one active activity at a time. Teachers can cancel an unfinished session. Quiz trash cancels active sessions and hides history. Restoration restores finished history, and permanent quiz deletion removes sessions and their results. Roster removal cascades to that student's participation, choices, ideas, and game results in that class.
 
 ## Code map
 
 - Elysia state, teacher controls, authorization, reveal, and scoring in `src/routes/live-activities.ts`
 - Colyseus admission, movement, and server-validated choices in `gallery-server/src/live-activities.mjs`
 - 2D room and host/student workflow in `web/src/LiveActivityPage.tsx`, `web/src/LiveActivityArena.tsx`, and `web/src/LiveActivityLinks.tsx`
-- Durable sessions, participants, ideas, choices, and tickets in migration `035_live_activities.sql` and poll definitions and totals in `037_live_polls_word_clouds.sql`
+- Durable sessions, participants, ideas, choices, tickets, game settings, reaction timing, and private game results in migrations `035_live_activities.sql`, `037_live_polls_word_clouds.sql`, and `040_live_random_games.sql`
 - Isolated PostgreSQL and 50-client verification with `bun test ./src/live-activities.integration.ts`
 
 ## Boundaries

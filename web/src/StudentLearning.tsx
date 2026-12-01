@@ -59,7 +59,7 @@ export function StudentLearning({ classrooms, classroomId, refreshVersion }: {
             href: `/worksheets/${round.id}`,
           }))}/>
           <LearningList title="กิจกรรมสด" rows={roomLive.map((activity) => ({
-            ...activity, detail: [liveActivityKindLabel(activity.kind), livePhaseLabel(activity.phase), learningDate(activity.createdAt)].filter(Boolean).join(" · "),
+            ...activity, detail: [liveActivityKindLabel(activity.kind), livePhaseLabel(activity.phase, activity.kind), learningDate(activity.createdAt)].filter(Boolean).join(" · "),
             href: liveActivityPath(activity.id),
           }))}/>
         </div>}
