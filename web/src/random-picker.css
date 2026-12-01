@@ -85,3 +85,10 @@
   .picker-full .picker-stage, .picker-stage { min-height: 275px; }
 }
 @media (prefers-reduced-motion: reduce) { .picker-animation * { animation: none !important; } }
+
+.picker-panel .picker-stage {
+  background: radial-gradient(ellipse at 50% 0,#315451,transparent 65%),#202d33;
+  color: #f1fbf7; border-color: #394d4e;
+}
+.picker-panel .picker-winners > li { color: #193832; background: #edf8f1; border-top: 3px solid #73c3a6; }
+.picker-stage .picker-history { color: #172c2b; background: #f2f5ee; border-radius: 6px; padding: 8px 12px; }

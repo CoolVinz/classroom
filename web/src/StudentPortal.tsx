@@ -1,3 +1,4 @@
+import { StudioIcon } from "./StudioIcon";
 import { teachableImageMediaType } from "../../src/teachable-image";
 import type { WioLabId } from "../../src/wio-labs";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
@@ -213,7 +214,7 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId }: {
   if (!classroomAccessible) return <ClassroomEntryNotice loading={refreshingClassrooms} error={classroomError}
     retry={() => void refreshClassrooms()} />;
 
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">ค</div><div><strong>ห้องเรียน</strong><span>พื้นที่นักเรียน</span></div></div><div className="sidebar-bottom"><div className="profile"><div className="avatar">{user.displayName.slice(0, 1)}</div><div className="profile-copy"><strong>{user.displayName}</strong><span>{user.isTester ? "นักเรียนทดสอบ" : "นักเรียน"}</span></div><button className="icon-button" onClick={logout} aria-label="ออกจากระบบ" title="ออกจากระบบ">↗</button></div></div></aside>
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark"><StudioIcon name="mark"/></div><div><strong>ห้องเรียน</strong><span>พื้นที่นักเรียน</span></div></div><div className="sidebar-bottom"><div className="profile"><div className="avatar">{user.displayName.slice(0, 1)}</div><div className="profile-copy"><strong>{user.displayName}</strong><span>{user.isTester ? "นักเรียนทดสอบ" : "นักเรียน"}</span></div><button className="icon-button" onClick={logout} aria-label="ออกจากระบบ" title="ออกจากระบบ">↗</button></div></div></aside>
     <main className="main-area"><header className="topbar">
       <div className="breadcrumb">ห้องเรียน <span>/</span> {user.isTester ? "นักเรียนทดสอบ" : "งานของฉัน"}</div>
       {user.isTester && <button type="button" className="text-button" onClick={logout}>ออกจากบัญชีทดสอบ</button>}

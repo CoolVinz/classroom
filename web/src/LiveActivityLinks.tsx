@@ -1,3 +1,4 @@
+import { StudioIcon } from "./StudioIcon";
 import { useEffect, useState, type FormEvent } from "react";
 import { avatarRaceSeconds, type ActivityKind, type PollMode } from "../../src/live-activity-content";
 import { api } from "./api";
@@ -15,9 +16,10 @@ const kindLabels: Record<ActivityKind, string> = {
   "mystery-box": "เดินเปิดกล่องสุ่ม", "reaction-sprint": "แข่งวิ่งถึงเส้นชัย",
 };
 export const liveActivityKindLabel = (kind: ActivityKind) => kindLabels[kind];
-export const liveActivityIcons: Record<ActivityKind, string> = {
-  quiz: "✓", discussion: "✎", poll: "▥", "word-cloud": "✳", "mystery-box": "✦", "reaction-sprint": "⚑",
-};
+const activityIcons = { quiz: "quizzes", discussion: "discussion", poll: "poll", "word-cloud": "cloud", "mystery-box": "box", "reaction-sprint": "flag" } as const;
+export function ActivityIcon({ kind }: { kind: ActivityKind }) {
+  return <StudioIcon name={activityIcons[kind]}/>;
+}
 const kindDetails: Record<ActivityKind, string> = {
   quiz: "เดินเข้าพื้นที่คำตอบ", discussion: "ระดมความคิดและเผยแพร่สรุป", poll: "โหวตส่วนตัวหรือเดินโหวต",
   "word-cloud": "รวมคำสำคัญของห้อง", "mystery-box": "เปิดกล่องเซอร์ไพรส์หรือสุ่มเลือกนักเรียน", "reaction-sprint": `วิ่งเข้าเส้นชัยใน ${avatarRaceSeconds} วินาที`,
@@ -64,7 +66,7 @@ export function LiveActivityLinks({ classroomId, lessonId }: { classroomId?: str
   return <section className="panel live-links"><h2>กิจกรรมสด</h2>
     {error && <p className="notice" role="alert">{error}</p>}
     <div className="live-link-list">{items.map((activity) => <a key={activity.id} className="live-link" data-kind={activity.kind} href={liveActivityPath(activity.id)}>
-      <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[activity.kind]}</i>
+      <i className="live-mode-icon" aria-hidden="true"><ActivityIcon kind={activity.kind}/></i>
       <strong>{activity.title}</strong><small>{activity.classroomName} · {livePhaseLabel(activity.phase, activity.kind)}</small>
       <span>{activity.phase === "finished" ? historyActions[activity.kind] : "เข้าร่วม"} ↗</span>
     </a>)}</div>
@@ -158,14 +160,14 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
     {error && <p className="notice" role="alert">{error} <button className="text-button" onClick={() => setRetry((value) => value + 1)}>โหลดรายการอีกครั้ง</button></p>}
     {!data ? !error && <p>กำลังโหลดกิจกรรม…</p> : active
       ? <a className="live-link live-active-link" data-kind={active.kind} href={liveActivityPath(active.id)}>
-        <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[active.kind]}</i><strong>{active.title}</strong>
+        <i className="live-mode-icon" aria-hidden="true"><ActivityIcon kind={active.kind}/></i><strong>{active.title}</strong>
         <small>{livePhaseLabel(active.phase, active.kind)}</small><span>กลับเข้ากิจกรรม ↗</span>
       </a>
       : <form className="form-stack live-create" onSubmit={create}>
         <fieldset className="live-mode-picker"><legend>เลือกกิจกรรม</legend>
           {(Object.keys(kindLabels) as ActivityKind[]).map((value) => <label className="live-mode-tile" key={value} data-kind={value}>
             <input type="radio" name="kind" checked={kind === value} onChange={() => setKind(value)}/>
-            <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[value]}</i>
+            <i className="live-mode-icon" aria-hidden="true"><ActivityIcon kind={value}/></i>
             <strong>{kindLabels[value]}</strong><small>{kindDetails[value]}</small>
           </label>)}
         </fieldset>
@@ -221,7 +223,7 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
         const protectedRound = activity.phase !== "finished" && activity.phase !== "cancelled" || activity.includeInGradebook;
         return <div className="live-history-row" data-kind={activity.kind} key={activity.id}>
           <a className="live-link" href={liveActivityPath(activity.id)}>
-            <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[activity.kind]}</i>
+            <i className="live-mode-icon" aria-hidden="true"><ActivityIcon kind={activity.kind}/></i>
             <strong>{activity.title}</strong><small>{livePhaseLabel(activity.phase, activity.kind)}{activity.includeInGradebook ? " · อยู่ในสมุดคะแนน" : ""}</small><span>เปิด ↗</span>
           </a>
           {protectedRound ? <small className="live-history-protected">เก็บไว้{activity.includeInGradebook ? " · รวมคะแนนในสมุดคะแนน" : " · กำลังดำเนินกิจกรรม"}</small>

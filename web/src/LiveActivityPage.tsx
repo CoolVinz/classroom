@@ -3,7 +3,7 @@ import type { QuizChoice } from "../../src/quiz-core";
 import { avatarRaceSeconds, type ActivityKind, type CloudTerm, type PollSnapshot, type RaceStatus } from "../../src/live-activity-content";
 import { ApiError, api } from "./api";
 import { LiveActivityArena } from "./LiveActivityArena";
-import { liveActivityIcons, liveActivityKindLabel, liveActivityPath, livePhaseLabel } from "./LiveActivityLinks";
+import { ActivityIcon, liveActivityKindLabel, liveActivityPath, livePhaseLabel } from "./LiveActivityLinks";
 import { StudentAttendance } from "./StudentAttendance";
 import "./live-activity.css";
 
@@ -202,7 +202,7 @@ export default function LiveActivityPage({ id, student, returnToClassroom }: { i
         {activity && <span className="live-phase"><i aria-hidden="true"/>{livePhaseLabel(activity.phase, activity.kind)}</span>}
       </div>
       <div className="live-header-title">
-        {activity && <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[activity.kind]}</i>}
+        {activity && <i className="live-mode-icon" aria-hidden="true"><ActivityIcon kind={activity.kind}/></i>}
         <div><small>{activity ? `${activity.classroomName} · ${candidateDraw ? "สุ่มเลือกนักเรียน" : liveActivityKindLabel(activity.kind)}` : "กิจกรรมสด"}</small>
           <h1>{activity?.title ?? "ห้องกิจกรรม"}</h1></div>
       </div>

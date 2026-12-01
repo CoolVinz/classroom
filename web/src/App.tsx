@@ -1,3 +1,4 @@
+import { StudioIcon } from "./StudioIcon";
 import type * as React from "react";
 import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "./api";
@@ -69,7 +70,7 @@ function Login({ onLogin, studentOnly = false }: { onLogin: (user: User) => void
     catch (reason) { setError(reason instanceof Error ? reason.message : "เข้าสู่ระบบไม่สำเร็จ"); }
     finally { setBusy(false); }
   }
-  return <main className="login-page"><section className="login-card"><div className="brand-mark large">ค</div><p className="eyebrow">จัดการชั้นเรียน</p><h1>ยินดีต้อนรับกลับ</h1><p className="muted">เลือกประเภทบัญชีเพื่อเข้าสู่ระบบ</p>
+  return <main className="login-page"><section className="login-card"><div className="brand-mark large"><StudioIcon name="mark"/></div><p className="eyebrow">จัดการชั้นเรียน</p><h1>ยินดีต้อนรับกลับ</h1><p className="muted">เลือกประเภทบัญชีเพื่อเข้าสู่ระบบ</p>
     {!studentOnly && <div className="login-mode"><button type="button" className={mode === "teacher" ? "selected" : ""} onClick={() => { setMode("teacher"); setError(""); }}>คุณครู</button><button type="button" className={mode === "student" ? "selected" : ""} onClick={() => { setMode("student"); setError(""); }}>นักเรียน</button></div>}
     {mode === "teacher" ? <form className="form-stack login-form" onSubmit={submit}><label>ชื่อผู้ใช้<input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></label><label>รหัสผ่าน<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>{error && <p className="form-error" role="alert">{error}</p>}<Button disabled={busy}>{busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}</Button></form> : <div className="google-login">{error && <p className="form-error" role="alert">{error}</p>}{googleConfigFailed ? <p className="muted" role="alert">โหลดการตั้งค่า Google ไม่สำเร็จ กรุณาลองใหม่</p> : !googleConfig ? <p className="muted">กำลังโหลด Google Sign-In…</p> : !googleConfig.enabled ? <p className="muted">Google Sign-In ยังไม่ได้ตั้งค่า กรุณาติดต่อครู</p> : <><div id="g_id_onload" data-client_id={googleConfig.clientId!} data-login_uri={googleConfig.loginUri} data-ux_mode="redirect" data-hd={googleConfig.domain} data-state={studentOnly ? window.location.pathname : "/"}/><div className="g_id_signin" data-type="standard" data-size="large" data-theme="outline" data-text="signin_with" data-shape="rectangular" data-width="320"/></>}</div>}
     {mode === "teacher" && <p className="login-footer">พื้นที่ทำงานสำหรับคุณครูและผู้ดูแล</p>}
@@ -146,9 +147,13 @@ function App() {
   if (!user) return <Login onLogin={setUser} />;
   if (user.role === "student") return <StudentPortal user={user} logout={() => void logout()} openWorld={openWorld} />;
   const regularRooms = rooms.filter((room) => !room.isTest);
-  const pageNames: Record<View, string> = { home: "ภาพรวม", classes: "ห้องเรียน", summary: "สรุปการเข้าเรียน", teachers: "จัดการบัญชีครู", lessons: "บทเรียน", quizzes: "แบบทดสอบ", worksheets: "ใบงานกิจกรรม" };
-  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">ค</div><div><strong>ห้องเรียน</strong><span>พื้นที่ของคุณครู</span></div></div><p className="side-caption">เมนู</p>
-    <nav className="side-nav" aria-label="เมนูหลัก"><button className={view === "home" && !selected ? "active" : ""} onClick={() => switchView("home")}><span>⌂</span>ภาพรวม</button><button className={view === "classes" ? "active" : ""} onClick={() => switchView("classes")}><span>▦</span>ห้องเรียน</button><button className={view === "lessons" ? "active" : ""} onClick={() => switchView("lessons")}><span>▧</span>บทเรียน</button><button className={view === "quizzes" ? "active" : ""} onClick={() => switchView("quizzes")}><span>✓</span>แบบทดสอบ</button><button className={view === "worksheets" ? "active" : ""} onClick={() => switchView("worksheets")}><span>▤</span>ใบงานกิจกรรม</button><button className={view === "summary" ? "active" : ""} onClick={() => switchView("summary")}><span>▤</span>สรุปการเข้าเรียน</button>{user.role === "owner" && <button className={view === "teachers" ? "active" : ""} onClick={() => switchView("teachers")}><span>♙</span>จัดการบัญชีครู</button>}</nav>
+  const pageNames: Record<View, string> = { home: "ภาพรวม", classes: "ห้องเรียน", lessons: "บทเรียน", quizzes: "แบบทดสอบ", worksheets: "ใบงานกิจกรรม", summary: "สรุปการเข้าเรียน", teachers: "จัดการบัญชีครู" };
+  return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark"><StudioIcon name="mark"/></div><div><strong>ห้องเรียน</strong><span>พื้นที่ของคุณครู</span></div></div><p className="side-caption">เมนู</p>
+    <nav className="side-nav" aria-label="เมนูหลัก">
+      {(Object.keys(pageNames) as View[]).filter((item) => item !== "teachers" || user.role === "owner").map((item) =>
+        <button key={item} className={(selected ? "classes" : view) === item ? "active" : ""} aria-current={(selected ? "classes" : view) === item ? "page" : undefined}
+          onClick={() => switchView(item)}><StudioIcon name={item}/>{pageNames[item]}</button>)}
+    </nav>
     <div className="sidebar-bottom"><div className="profile"><div className="avatar">{user.displayName.slice(0, 1)}</div><div className="profile-copy"><strong>{user.displayName}</strong><span>{user.role === "owner" ? "ผู้ดูแล" : "คุณครู"}</span></div><button className="icon-button" onClick={logout} aria-label="ออกจากระบบ" title="ออกจากระบบ">↗</button></div></div>
   </aside><main className="main-area"><header className="topbar"><div className="breadcrumb">ห้องเรียน <span>/</span> {selected?.name ?? pageNames[view]}</div><div className="date-pill"><i />{showDate(today)}</div></header><div className="page-content">{error && <div className="notice" role="alert">{error}<button onClick={() => setError("")} aria-label="ปิด">×</button></div>}
     {selected && learningEditor ? <>
@@ -172,7 +177,7 @@ function Stat({ title, value, note, icon, tone }: { title: string; value: number
   return <article className="stat"><span className={"stat-icon " + tone}>{icon}</span><p>{title}</p><strong>{value}</strong><small>{note}</small></article>;
 }
 function RoomCard({ room, index, open }: { room: Classroom; index: number; open: (room: Classroom) => void }) {
-  return <button className={"room-card room-tone-" + (index % 3)} onClick={() => open(room)}><span className="room-letter">{["ก", "ข", "ค"][index % 3]}</span><span><strong>{room.name}</strong><small>{room.isTest ? "ห้องเรียนทดสอบ · " : ""}{room.studentCount} นักเรียน</small></span><b>↗</b></button>;
+  return <button className={"room-card room-tone-" + (index % 3)} onClick={() => open(room)}><span className="room-letter"><StudioIcon name="classes"/></span><span><strong>{room.name}</strong><small>{room.isTest ? "ห้องเรียนทดสอบ · " : ""}{room.studentCount} นักเรียน</small></span><b>↗</b></button>;
 }
 function NewRoomModal({ close, create, busy, onError, isTest = false }: { close: () => void; create: (name: string, isTest?: boolean) => Promise<void>; busy: boolean; onError: (message: string) => void; isTest?: boolean }) {
   const [name, setName] = useState("");
@@ -207,6 +212,26 @@ function ClassList({ rooms, create, open, busy, onError, allowTest }: {
   </>;
 }
 
+const classSections = [
+  { label: "การสอน", items: [["learning", "บทเรียนและกิจกรรม"], ["assignments", "งานและไฟล์"], ["live", "กิจกรรมสด"], ["world", "โลกเสมือน"]] },
+  { label: "นักเรียน", items: [["attendance", "บันทึกการเข้าเรียน"], ["students", "รายชื่อนักเรียน"], ["groups", "จัดกลุ่ม"], ["random", "สุ่มนักเรียนและกลุ่ม"]] },
+  { label: "รายงาน", items: [["gradebook", "สมุดคะแนน"], ["summary", "สรุปผล"]] },
+] as const;
+
+function ClassNavigation({ tab, select }: { tab: ClassTab; select: (value: ClassTab) => void }) {
+  return <nav className="class-navigation" aria-label="เมนูห้องเรียน">
+    <select aria-label="เลือกหน้าห้องเรียน" value={tab} onChange={(event) => select(event.target.value as ClassTab)}>
+      {classSections.map(({ label, items }) => <optgroup label={label} key={label}>
+        {items.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </optgroup>)}
+    </select>
+    {classSections.map(({ label, items }) => <div key={label} className="class-nav-group">
+      <strong>{label}</strong><div>{items.map(([id, name]) => <button key={id} type="button"
+        aria-current={tab === id ? "page" : undefined} onClick={() => select(id)}>{name}</button>)}</div>
+    </div>)}
+  </nav>;
+}
+
 function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError, tab, setTab, openLearning, openLive }: {
   room: Classroom; user: User; refresh: () => Promise<void>; back: () => void; onOpenWorld: () => void; logout: () => void; onError: (message: string) => void;
   tab: ClassTab; setTab: (tab: ClassTab) => void; openLearning: (target: LearningTarget) => void; openLive: (id: string) => void;
@@ -215,7 +240,7 @@ function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError, 
   async function archive() { if (!window.confirm("เก็บห้องเรียนนี้เข้าคลังหรือไม่? ประวัติและรายชื่อจะยังอยู่")) return; try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ archived: true }) }); await refresh(); back(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เก็บห้องเรียนไม่สำเร็จ"); } }
   async function rename(event: FormEvent) { event.preventDefault(); try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ name }) }); setEditing(false); await refresh(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เปลี่ยนชื่อไม่สำเร็จ"); } }
   return <><button className="back-link" onClick={back}>‹ ห้องเรียนทั้งหมด</button><div className="room-detail-heading"><div className="room-emblem">{room.name.slice(0, 1)}</div><div className="room-detail-copy"><p className="eyebrow">{room.isTest ? "ห้องเรียนทดสอบ" : "พื้นที่ดูแลของคุณ"}</p>{editing ? <form className="rename-form" onSubmit={rename}><input value={name} onChange={(e) => setName(e.target.value)} autoFocus/><Button>บันทึก</Button><Button tone="quiet" type="button" onClick={() => setEditing(false)}>ยกเลิก</Button></form> : <><h1>{room.name}</h1><p className="muted">{room.studentCount} นักเรียน</p></>}</div><div className="room-detail-actions">{!room.isTest && <ClassroomQrButton classroomId={room.id} name={room.name} />}<button className="text-button" onClick={() => setEditing(true)}>เปลี่ยนชื่อ</button><Button tone="quiet" onClick={archive}>เก็บห้องเรียน</Button></div></div>
-    <div className="tabs" role="tablist"><button className={tab === "attendance" ? "selected" : ""} onClick={() => setTab("attendance")}>บันทึกการเข้าเรียน</button><button className={tab === "students" ? "selected" : ""} onClick={() => setTab("students")}>รายชื่อนักเรียน</button><button className={tab === "groups" ? "selected" : ""} onClick={() => setTab("groups")}>จัดกลุ่ม</button><button className={tab === "random" ? "selected" : ""} onClick={() => setTab("random")}>สุ่มนักเรียนและกลุ่ม</button><button className={tab === "assignments" ? "selected" : ""} onClick={() => setTab("assignments")}>งานและไฟล์</button><button className={tab === "learning" ? "selected" : ""} onClick={() => setTab("learning")}>บทเรียนและกิจกรรม</button><button className={tab === "gradebook" ? "selected" : ""} onClick={() => setTab("gradebook")}>สมุดคะแนน</button><button className={tab === "summary" ? "selected" : ""} onClick={() => setTab("summary")}>สรุปผล</button><button className={tab === "live" ? "selected" : ""} onClick={() => setTab("live")}>กิจกรรมสด</button><button className={tab === "world" ? "selected" : ""} onClick={() => { onOpenWorld(); setTab("world"); }}>โลกเสมือน</button></div>{tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "random" && <Suspense fallback={<p className="inline-loading">กำลังเปิดตัวสุ่ม…</p>}><RandomPicker key={room.id} classroomId={room.id} classroomName={room.name} teacherId={user.id}/></Suspense>}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "learning" && <ClassroomLearning classroomId={room.id} openItem={openLearning} openLive={openLive}/> }{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
+    <ClassNavigation tab={tab} select={(next) => { if (next === "world") onOpenWorld(); setTab(next); }}/>{tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "random" && <Suspense fallback={<p className="inline-loading">กำลังเปิดตัวสุ่ม…</p>}><RandomPicker key={room.id} classroomId={room.id} classroomName={room.name} teacherId={user.id}/></Suspense>}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "learning" && <ClassroomLearning classroomId={room.id} openItem={openLearning} openLive={openLive}/> }{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
 }
 
 function Attendance({ room, onError }: { room: Classroom; onError: (message: string) => void }) {
