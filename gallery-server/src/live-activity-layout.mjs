@@ -1,7 +1,13 @@
 export const activityWidth = 100;
 export const activityHeight = 60;
 export const activitySpawn = { x: 50, y: 41 };
+export const activityRaceStartX = 8;
+export const activityRaceFinishX = activityWidth - 8;
 export const choiceColors = ["#b84948", "#3563ad", "#926414", "#207660", "#7b4baa", "#196883", "#a4477b", "#4a616c"];
+
+export function activityRaceSpawn(seat) {
+  return { x: activityRaceStartX - 3 + Math.floor(seat / 25) * 1.5, y: 5 + (seat % 25) * 2 };
+}
 
 export function choiceZones(count) {
   const columns = Math.min(count, 4);

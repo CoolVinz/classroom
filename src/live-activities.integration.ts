@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client, type Room } from "@colyseus/sdk";
 import { Elysia } from "elysia";
-import { activitySpawn, choiceZones, zoneCenter, zoneChoice } from "../gallery-server/src/live-activity-layout.mjs";
+import { activityRaceFinishX, activitySpawn, choiceZones, zoneCenter, zoneChoice } from "../gallery-server/src/live-activity-layout.mjs";
 
 const database = process.env.CLASSROOM_TEST_DATABASE_URL;
 test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mystery boxes, and reaction sprints", async () => {
@@ -44,7 +44,7 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     return result;
   };
   async function waitFor(condition: () => boolean | Promise<boolean>) {
-    for (let i = 0; i < 120; i++) {
+    for (let i = 0; i < 220; i++) {
       if (await condition()) return;
       await Bun.sleep(35);
     }
@@ -280,7 +280,7 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     const mysteryPath = "/live-activities/" + mystery.id;
     const { room: boxHunter } = await connect(firstToken, mystery.id);
     await command("open", undefined, mysteryPath);
-    await waitFor(() => boxHunter.state?.phase === "discussion" && boxHunter.state.boxes?.size === 50);
+    await waitFor(() => boxHunter.state?.phase === "discussion" && boxHunter.state.boxesReady && boxHunter.state.boxes?.size === 50);
     boxHunter.send("open-box", { boxId: "1" });
     await waitFor(async () => (await read(firstToken, mysteryPath)).gameResult?.result?.surprise);
     const boxResult = await read(firstToken, mysteryPath);
@@ -290,36 +290,40 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     expect((await read(hostToken, mysteryPath + "/results")).find((row: { id: string }) => row.id === studentRows[0].id).result.surprise)
       .toBe(boxResult.gameResult.result.surprise);
 
-    const sprint = await read(hostToken, createPath, "POST", { kind: "reaction-sprint", title: "Synthetic sprint", selection: "last" });
+    const sprint = await read(hostToken, createPath, "POST", { kind: "reaction-sprint", title: "Synthetic race", selection: "last" });
     const sprintPath = "/live-activities/" + sprint.id;
     const { room: firstRunner } = await connect(firstToken, sprint.id);
     const { room: secondRunner } = await connect(secondToken, sprint.id);
     const { room: earlyRunner } = await connect(studentTokens[2], sprint.id);
     await command("open", undefined, sprintPath);
     await waitFor(() => earlyRunner.state?.phase === "answering");
-    earlyRunner.send("reaction");
+    earlyRunner.send("step", { questionIndex: -1, dx: 1, dy: 0 });
     await waitFor(async () => (await sql`SELECT result FROM classroom.live_activity_game_results WHERE activity_id=${sprint.id}`)
       .some((row) => row.result.falseStart));
     const { room: lateRunner } = await connect(studentTokens[3], sprint.id);
     await waitFor(() => lateRunner.state?.phase === "answering");
     expect(await read(studentTokens[3], sprintPath)).toMatchObject({ raceEligible: false });
-    lateRunner.send("reaction");
+    lateRunner.send("step", { questionIndex: -1, dx: 1, dy: 0 });
     await Bun.sleep(100);
     expect(await sql`SELECT 1 FROM classroom.live_activity_game_results WHERE activity_id=${sprint.id} AND student_id=${studentRows[3].id}`).toHaveLength(0);
-    await sql`UPDATE classroom.live_activities SET game_signal_at=clock_timestamp()-INTERVAL '200 milliseconds',
-      deadline=clock_timestamp()+INTERVAL '5 seconds' WHERE id=${sprint.id}`;
-    await waitFor(() => firstRunner.state?.signalAt && secondRunner.state?.phase === "answering");
-    firstRunner.send("reaction");
-    await waitFor(async () => (await sql`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results
-      WHERE activity_id=${sprint.id} AND student_id=${studentRows[0].id}`).some((row) => row.count === 1));
-    await Bun.sleep(120);
-    secondRunner.send("reaction");
-    await waitFor(async () => (await sql`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results
-      WHERE activity_id=${sprint.id} AND student_id IN (${studentRows[0].id},${studentRows[1].id})`).some((row) => row.count === 2));
+    await waitFor(() => firstRunner.state?.gameMode === "race" && firstRunner.state?.signalAt
+      && Date.parse(firstRunner.state.signalAt) <= Date.now());
+    const runToFinish = async (room: Room<any>, studentId: string) => {
+      for (let index = 0; index < 45; index++) {
+        if ((room.state.players.get(room.sessionId)?.x ?? 0) >= activityRaceFinishX) break;
+        room.send("step", { questionIndex: -1, dx: 1, dy: 0 });
+        await Bun.sleep(85);
+      }
+      await waitFor(async () => (await sql`SELECT result FROM classroom.live_activity_game_results
+        WHERE activity_id=${sprint.id} AND student_id=${studentId}`).some((row) => Number.isFinite(row.result.finishMs)));
+    };
+    await runToFinish(firstRunner, studentRows[0].id);
+    await Bun.sleep(250);
+    await runToFinish(secondRunner, studentRows[1].id);
     expect(await read(studentTokens[2], sprintPath)).toMatchObject({ gameResult: { result: { falseStart: true } } });
     await sql`UPDATE classroom.live_activities SET deadline=clock_timestamp()-INTERVAL '1 second' WHERE id=${sprint.id}`;
     const sprintResult = await read(firstToken, sprintPath);
-    expect(sprintResult).toMatchObject({ phase: "finished", raceSelection: "last", gameOutcome: { selectedStudentId: studentRows[1].id } });
+    expect(sprintResult).toMatchObject({ phase: "finished", raceSelection: "last", gameMode: "race", gameOutcome: { selectedStudentId: studentRows[1].id } });
     const rankings = await read(hostToken, sprintPath + "/results");
     expect(rankings.find((row: { id: string }) => row.id === studentRows[1].id).selected).toBe(true);
 

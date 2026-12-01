@@ -12,7 +12,7 @@ export const livePhaseLabel = (phase: string, kind?: ActivityKind) => kind === "
 export type LiveActivityLink = { id: string; title: string; kind: ActivityKind; phase: string; createdAt: string; classroomId?: string; classroomName?: string; lessonTitle?: string | null; includeInGradebook?: boolean };
 const kindLabels: Record<ActivityKind, string> = {
   quiz: "เดินตอบแบบทดสอบ", discussion: "ระดมความคิดและสรุปบทเรียน", poll: "โหวตสด", "word-cloud": "กลุ่มคำสด",
-  "mystery-box": "เดินเปิดกล่องสุ่ม", "reaction-sprint": "วิ่งแข่งวัดปฏิกิริยา",
+  "mystery-box": "เดินเปิดกล่องสุ่ม", "reaction-sprint": "แข่งวิ่งถึงเส้นชัย",
 };
 export const liveActivityKindLabel = (kind: ActivityKind) => kindLabels[kind];
 const historyActions: Record<ActivityKind, string> = {
@@ -142,8 +142,8 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
           <textarea rows={7} value={surpriseMessages} onChange={(event) => setSurpriseMessages(event.target.value)} maxLength={7300} required/>
           <small>นักเรียนแต่ละคนเปิดได้หนึ่งกล่อง ข้อความสุ่มซ้ำได้</small></label>}
         {kind === "reaction-sprint" && <label>เลือกผู้ชนะ<select value={selection} onChange={(event) => setSelection(event.target.value as "first" | "last")}>
-          <option value="last">คนสุดท้ายที่กดทัน</option><option value="first">คนแรกที่กดทัน</option>
-        </select><small>คนที่กดก่อนสัญญาณเริ่มจะถูกบันทึกว่าออกตัวก่อน</small></label>}
+          <option value="last">คนสุดท้ายที่เข้าเส้นชัย</option><option value="first">คนแรกที่เข้าเส้นชัย</option>
+        </select><small>นักเรียนบังคับตัวละครจากเส้นเริ่มไปยังเส้นชัย · ขยับก่อนสัญญาณจะถูกตัดสิทธิ์ · รอบละ 60 วินาที</small></label>}
         <label>เชื่อมกับบทเรียน<select value={lessonId} onChange={(event) => setLessonId(event.target.value)}>
           <option value="">ไม่เชื่อมบทเรียน</option>{data.lessons.map((lesson) => <option key={lesson.id} value={lesson.id}>{lesson.title}</option>)}
         </select></label>

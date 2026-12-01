@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { Room, ServerError } from "colyseus";
 import { schema, t } from "@colyseus/schema";
 import { defaultAppearance, applyAppearance } from "./avatar.mjs";
-import { activityHeight, activityWidth, activitySpawn, zoneCenter, zoneChoice } from "./live-activity-layout.mjs";
+import { activityHeight, activityWidth, activitySpawn, activityRaceFinishX, activityRaceSpawn, zoneCenter, zoneChoice } from "./live-activity-layout.mjs";
 
 const Player = schema({
   displayName: t.string(), role: t.string(),
@@ -11,8 +11,8 @@ const Player = schema({
 });
 const Box = schema({ x: t.number(), y: t.number() });
 const ActivityState = schema({
-  players: t.map(Player), boxes: t.map(Box), questionIndex: t.number().default(-1), phase: t.string().default("lobby"),
-  gameKind: t.string().default(""), signalAt: t.string().default(""), deadline: t.string().default(""),
+  players: t.map(Player), boxes: t.map(Box), boxesReady: t.boolean().default(false), questionIndex: t.number().default(-1), phase: t.string().default("lobby"),
+  gameKind: t.string().default(""), gameMode: t.string().default(""), signalAt: t.string().default(""), deadline: t.string().default(""),
 });
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
@@ -31,6 +31,7 @@ const accessQuery = `
 const activeQuery = `
   SELECT l.classroom_id AS "classroomId", l.question_index AS "questionIndex", l.revision,
     l.kind AS "gameKind", l.game_settings AS "gameSettings", l.game_started_at AS "startedAt", l.game_signal_at AS "signalAt", l.deadline,
+    CASE WHEN l.game_settings->>'mode'='race' THEN 'race' ELSE 'reaction' END AS "gameMode",
     CASE WHEN l.phase='answering' AND l.deadline <= clock_timestamp()
       THEN CASE WHEN l.kind='reaction-sprint' THEN 'finished' ELSE 'revealed' END ELSE l.phase END AS phase,
     CASE WHEN l.question_index < 0 THEN 0
@@ -103,6 +104,13 @@ export function liveActivityRoom(pool) {
             WHERE activity_id=$1 AND student_id=$2`, [this.activityId, member.studentId]);
           member.raceEligible = activity.gameKind !== "reaction-sprint" || activity.phase === "lobby"
             || Boolean(activity.startedAt && participant.joinedAt <= activity.startedAt);
+          if (activity.gameKind === "reaction-sprint" && activity.gameMode === "race") {
+            const { rows: [result] } = await db.query(`SELECT result FROM classroom.live_activity_game_results
+              WHERE activity_id=$1 AND student_id=$2`, [this.activityId, member.studentId]);
+            member.raceFalseStart = result?.result?.falseStart === true;
+            member.raceFinished = Number.isFinite(result?.result?.finishMs);
+            member.raceStarted = false;
+          }
           if (activity.choiceCount > 0) {
             const { rows: [choice] } = await db.query(`SELECT choice_index AS choice FROM classroom.live_activity_choices
               WHERE activity_id=$1 AND student_id=$2 AND question_index=$3`, [this.activityId, member.studentId, activity.questionIndex]);
@@ -128,12 +136,21 @@ export function liveActivityRoom(pool) {
       player.role = member.role;
       applyAppearance(player, member.appearance ?? defaultAppearance);
       player.selected = this.choiceCount > 0 && member.questionIndex === this.state.questionIndex ? member.selected ?? -1 : -1;
-      Object.assign(player, player.selected >= 0 ? this.choiceSpot(player.selected, member.seat) : this.spawn(member.seat));
+      const raceStart = this.state.gameKind === "reaction-sprint" && this.state.gameMode === "race"
+        && this.state.phase === "answering" && member.raceEligible;
+      const racePosition = raceStart ? this.raceSpawn(member.seat) : null;
+      if (racePosition && member.raceFinished) racePosition.x = activityRaceFinishX;
+      Object.assign(player, player.selected >= 0 ? this.choiceSpot(player.selected, member.seat)
+        : racePosition ?? this.spawn(member.seat));
       this.state.players.set(client.sessionId, player);
     }
 
     spawn(seat) {
       return { x: 26 + (seat % 17) * 3, y: activitySpawn.y + Math.floor(seat / 17) * 4 };
+    }
+
+    raceSpawn(seat) {
+      return activityRaceSpawn(seat);
     }
 
     choiceSpot(choice, seat) {
@@ -144,6 +161,8 @@ export function liveActivityRoom(pool) {
     applyStage(activity) {
       if (activity.revision < this.revision || activity.revision === this.revision
         && this.state.phase === "revealed" && activity.phase === "answering") return;
+      const startsRace = activity.gameKind === "reaction-sprint" && activity.gameMode === "race"
+        && this.state.phase === "lobby" && activity.phase === "answering";
       this.revision = activity.revision;
       if (this.state.questionIndex !== activity.questionIndex) {
         for (const [id, player] of this.state.players) {
@@ -155,9 +174,19 @@ export function liveActivityRoom(pool) {
       this.state.phase = activity.phase;
       this.choiceCount = activity.choiceCount;
       this.state.gameKind = activity.gameKind ?? "";
+      this.state.gameMode = activity.gameMode ?? "";
       this.gameSettings = activity.gameSettings;
       this.state.signalAt = activity.signalAt?.toISOString?.() ?? "";
       this.state.deadline = activity.deadline?.toISOString?.() ?? "";
+      if (startsRace) {
+        for (const [id, player] of this.state.players) {
+          const member = this.members.get(id);
+          if (member?.studentId && member.raceEligible) {
+            member.raceStarted = false;
+            Object.assign(player, this.raceSpawn(member.seat));
+          }
+        }
+      }
       if (activity.gameKind === "mystery-box" && activity.phase === "discussion") void this.ensureBoxes(pool);
     }
 
@@ -169,6 +198,7 @@ export function liveActivityRoom(pool) {
         this.boxSerial = result.serial;
         for (let index = 0; index < 50; index++) this.spawnBox();
         this.boxesReady = true;
+        this.state.boxesReady = true;
       })().finally(() => { this.boxesLoading = null; });
       await this.boxesLoading;
     }
@@ -302,6 +332,90 @@ export function liveActivityRoom(pool) {
       }
     }
 
+    async checkRaceStart(client, member, message) {
+      if (member.raceChecking || member.raceFalseStart || member.raceFinished) return;
+      member.raceChecking = true;
+      let db;
+      let started = false;
+      let falseStart = false;
+      try {
+        db = await pool.connect();
+        await db.query("BEGIN");
+        const { rows: [stage] } = await db.query(`SELECT l.game_signal_at <= clock_timestamp() AS started
+          FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id AND c.archived_at IS NULL
+          JOIN classroom.students s ON s.classroom_id=l.classroom_id AND s.id=$2 AND s.archived_at IS NULL
+          JOIN classroom.student_sessions ss ON ss.account_id=s.account_id AND ss.token_hash=$3 AND ss.expires_at > clock_timestamp()
+          WHERE l.id=$1 AND l.kind='reaction-sprint' AND l.game_settings->>'mode'='race'
+            AND l.phase='answering' AND l.deadline > clock_timestamp() FOR SHARE OF l,c,s`,
+        [this.activityId, member.studentId, member.sessionHash]);
+        if (stage?.started) started = true;
+        else if (stage) {
+          const { rows: [saved] } = await db.query(`INSERT INTO classroom.live_activity_game_results
+            (activity_id,classroom_id,student_id,result)
+            SELECT l.id,l.classroom_id,s.id,jsonb_build_object('falseStart',true)
+            FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id AND c.archived_at IS NULL
+            JOIN classroom.students s ON s.classroom_id=l.classroom_id AND s.id=$2 AND s.archived_at IS NULL
+            JOIN classroom.student_sessions ss ON ss.account_id=s.account_id AND ss.token_hash=$3 AND ss.expires_at > clock_timestamp()
+            WHERE l.id=$1 AND l.phase='answering' AND l.deadline > clock_timestamp()
+              AND l.game_signal_at > clock_timestamp()
+            ON CONFLICT (activity_id,student_id) DO NOTHING RETURNING result`,
+          [this.activityId, member.studentId, member.sessionHash]);
+          falseStart = saved?.result?.falseStart === true;
+        }
+        await db.query("COMMIT");
+        if (falseStart) {
+          member.raceFalseStart = true;
+          client.send("race-result", { falseStart: true });
+        } else if (started) {
+          member.raceStarted = true;
+          this.move(client, message, false);
+        }
+      } catch {
+        if (db) await db.query("ROLLBACK").catch(() => {});
+        client.send("activity-error", "เริ่มการแข่งขันไม่ได้ กรุณาลองขยับอีกครั้ง");
+      } finally {
+        member.raceChecking = false;
+        db?.release();
+      }
+    }
+
+    async recordRaceFinish(client, member, player, previousX) {
+      if (member.raceFinishPending || member.raceFinished || member.raceFalseStart) return;
+      member.raceFinishPending = true;
+      let db;
+      try {
+        db = await pool.connect();
+        await db.query("BEGIN");
+        await db.query(`SELECT id FROM classroom.live_activities WHERE id=$1 AND phase='answering' FOR UPDATE`, [this.activityId]);
+        const { rows: [saved] } = await db.query(`INSERT INTO classroom.live_activity_game_results
+          (activity_id,classroom_id,student_id,result)
+          SELECT l.id,l.classroom_id,s.id,jsonb_build_object('falseStart',false,
+            'finishMs',GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (clock_timestamp()-l.game_signal_at))*1000))::integer)
+          FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id AND c.archived_at IS NULL
+          JOIN classroom.students s ON s.classroom_id=l.classroom_id AND s.id=$2 AND s.archived_at IS NULL
+          JOIN classroom.student_sessions ss ON ss.account_id=s.account_id AND ss.token_hash=$3 AND ss.expires_at > clock_timestamp()
+          WHERE l.id=$1 AND l.kind='reaction-sprint' AND l.game_settings->>'mode'='race'
+            AND l.phase='answering' AND l.game_signal_at <= clock_timestamp() AND l.deadline > clock_timestamp()
+          ON CONFLICT (activity_id,student_id) DO NOTHING RETURNING result`,
+        [this.activityId, member.studentId, member.sessionHash]);
+        await db.query("COMMIT");
+        if (saved && Number.isFinite(saved.result?.finishMs)) {
+          member.raceFinished = true;
+          client.send("race-result", { finishMs: saved.result.finishMs });
+        } else {
+          player.x = Math.min(player.x, previousX);
+          client.send("activity-error", "บันทึกเวลาเข้าเส้นชัยไม่สำเร็จ ลองข้ามเส้นอีกครั้ง");
+        }
+      } catch {
+        if (db) await db.query("ROLLBACK").catch(() => {});
+        player.x = Math.min(player.x, previousX);
+        client.send("activity-error", "บันทึกเวลาเข้าเส้นชัยไม่สำเร็จ ลองข้ามเส้นอีกครั้ง");
+      } finally {
+        member.raceFinishPending = false;
+        db?.release();
+      }
+    }
+
     move(client, message, direct) {
       const member = this.members.get(client.sessionId);
       const player = this.state.players.get(client.sessionId);
@@ -309,6 +423,11 @@ export function liveActivityRoom(pool) {
       const index = this.state.questionIndex;
       if (!member || !player || !message || message.questionIndex !== index) return;
       const phase = this.state.phase;
+      const racing = !direct && member.studentId && this.state.gameKind === "reaction-sprint" && this.state.gameMode === "race";
+      if (racing && phase === "answering") {
+        if (!member.raceEligible || member.raceFalseStart || member.raceFinished || member.raceFinishPending) return;
+        if (!member.raceStarted) { void this.checkRaceStart(client, member, message); return; }
+      }
       if (direct && (member.role !== "student" || phase !== "answering" || this.choiceCount === 0
         || (message.choice !== null && (!Number.isInteger(message.choice) || message.choice < 0 || message.choice >= this.choiceCount)))) return;
       if (direct) {
@@ -333,6 +452,12 @@ export function liveActivityRoom(pool) {
         x: Math.min(activityWidth - 2, Math.max(2, player.x + dx * scale)),
         y: Math.min(activityHeight - 3, Math.max(3, player.y + dy * scale)),
       };
+      if (racing && phase === "answering" && point.x >= activityRaceFinishX && player.x < activityRaceFinishX) {
+        const previousX = player.x;
+        Object.assign(player, { ...point, x: activityRaceFinishX });
+        void this.recordRaceFinish(client, member, player, previousX);
+        return;
+      }
       const choice = zoneChoice(this.choiceCount, point.x, point.y);
       if (phase !== "answering" || !member.studentId || choice === player.selected) {
         Object.assign(player, point);

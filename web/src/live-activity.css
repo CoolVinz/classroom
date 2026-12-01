@@ -69,6 +69,19 @@
     repeating-linear-gradient(90deg, transparent 0 24px, #6ca49321 25px 26px),
     linear-gradient(160deg, #e6f7eb, #bfe2d7);
 }
+.live-arena.is-race {
+  background:
+    repeating-linear-gradient(0deg, transparent 0 22px, #fff8 22px 24px),
+    linear-gradient(160deg, #e7f5df, #b9dcc8);
+}
+.live-race-line { position: absolute; z-index: 1; top: 0; bottom: 0; pointer-events: none; }
+.live-race-line span {
+  position: absolute; top: .45rem; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  padding: .18rem .35rem; border-radius: .4rem; background: #fff; color: #174f41; font-size: clamp(.58rem, 1.2vw, .8rem); font-weight: 800;
+}
+.live-race-line.is-start { border-left: 3px dashed #176d59; }
+.live-race-line.is-finish { width: 1.8%; border-inline: 1px solid #233; background: repeating-conic-gradient(#f8fff7 0% 25%, #183c32 0% 50%) 50% / 14px 14px; }
+.live-arena.is-race .live-avatar { width: clamp(10px, 1.3vw, 14px); }
 .live-zone {
   position: absolute;
   border: 2px solid #ffffffbd;

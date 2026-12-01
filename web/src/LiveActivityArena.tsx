@@ -1,13 +1,13 @@
 import { Client, type Room } from "@colyseus/sdk";
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { activityHeight, activityWidth, choiceColors, choiceZones } from "../../gallery-server/src/live-activity-layout.mjs";
+import { activityHeight, activityRaceFinishX, activityRaceStartX, activityWidth, choiceColors, choiceZones } from "../../gallery-server/src/live-activity-layout.mjs";
 import { ApiError, api } from "./api";
 import type { AvatarAppearance } from "./avatar-appearance";
 import { AvatarSprite } from "./AvatarSprite";
 
 type Player = AvatarAppearance & { x: number; y: number; selected: number; displayName: string; role: string };
 type Box = { x: number; y: number };
-type ArenaState = { players: Map<string, Player>; boxes: Map<string, Box>; questionIndex: number; phase: string; gameKind: string };
+type ArenaState = { players: Map<string, Player>; boxes: Map<string, Box>; boxesReady: boolean; questionIndex: number; phase: string; gameKind: string; gameMode: string };
 type ArenaChoice = { id: string; text: string; imageId: string | null };
 
 function Avatar({ player, own }: { player: Player; own: boolean }) {
@@ -17,10 +17,10 @@ function Avatar({ player, own }: { player: Player; own: boolean }) {
 }
 
 export function LiveActivityArena({ id, path, questionIndex, answering, teacher, choices, correctChoiceId, selected, walkPoll = false,
-  gameKind = "", gamePhase = "", gameResult = null, signalAt = null, deadline = null, serverOffset = 0, raceEligible = true }: {
+  gameKind = "", gameMode = "", gamePhase = "", gameResult = null, signalAt = null, deadline = null, serverOffset = 0, raceEligible = true }: {
   id: string; path: string; questionIndex: number; answering: boolean; teacher: boolean; choices: ArenaChoice[];
   correctChoiceId?: string | null; selected: number | null; walkPoll?: boolean;
-  gameKind?: string; gamePhase?: string; gameResult?: { result: { surprise?: string; falseStart?: boolean } } | null;
+  gameKind?: string; gameMode?: string; gamePhase?: string; gameResult?: { result: { surprise?: string; falseStart?: boolean; finishMs?: number } } | null;
   signalAt?: string | null; deadline?: string | null; serverOffset?: number; raceEligible?: boolean;
 }) {
   const connection = useRef<Room<ArenaState> | null>(null);
@@ -35,6 +35,8 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
   const touch = useRef<number | null>(null);
   const [thumb, setThumb] = useState({ x: 0, y: 0 });
   const [boxes, setBoxes] = useState<[string, Box][]>([]);
+  const [boxesReady, setBoxesReady] = useState(false);
+  const [boxWaitExpired, setBoxWaitExpired] = useState(false);
   const [gameNotice, setGameNotice] = useState("");
   const [gameClock, setGameClock] = useState(() => Date.now());
   const reactionAttempted = useRef(false);
@@ -44,7 +46,7 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
     const controller = new AbortController();
     let joined: Room<ArenaState> | null = null;
     let reconnect: ReturnType<typeof setTimeout> | undefined;
-    setError(""); setPlayers([]); setOwnId(""); setRoomIndex(-2); setReactionSaved(false); reactionAttempted.current = false;
+    setError(""); setPlayers([]); setOwnId(""); setRoomIndex(-2); setBoxes([]); setBoxesReady(false); setGameNotice(""); setReactionSaved(false); reactionAttempted.current = false;
     async function connect() {
       let admitted: Room<ArenaState> | null = null;
       try {
@@ -62,6 +64,7 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
             ...((player as Player & { toJSON?: () => Player }).toJSON?.() ?? player),
           }]));
           setBoxes(state.boxes ? Array.from(state.boxes, ([key, box]) => [key, { ...((box as Box & { toJSON?: () => Box }).toJSON?.() ?? box) }]) : []);
+          setBoxesReady(state.boxesReady === true);
         };
         read(room.state);
         room.onStateChange(read);
@@ -69,6 +72,10 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
           if (!controller.signal.aborted) { setError(message); reactionAttempted.current = false; setReactionSaved(false); }
         });
         room.onMessage("box-result", (result: { surprise?: string }) => { if (!controller.signal.aborted) setGameNotice(result.surprise ?? "กล่องเปิดแล้ว"); });
+        room.onMessage("race-result", (result: { finishMs?: number; falseStart?: boolean }) => {
+          if (!controller.signal.aborted) setGameNotice(result.falseStart ? "ออกตัวก่อนสัญญาณ รอบนี้ไม่มีสิทธิ์ลุ้น"
+            : `บันทึกเวลาเข้าเส้นชัย ${result.finishMs ?? 0} มิลลิวินาทีแล้ว`);
+        });
         room.onMessage("reaction-result", (result: { falseStart?: boolean; unavailable?: boolean }) => {
           if (!controller.signal.aborted) {
             setReactionSaved(!result.unavailable);
@@ -141,6 +148,13 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
   }, [gameKind]);
 
   useEffect(() => {
+    setBoxWaitExpired(false);
+    if (gameKind !== "mystery-box" || gamePhase !== "discussion" || boxesReady) return;
+    const timer = setTimeout(() => setBoxWaitExpired(true), 5000);
+    return () => clearTimeout(timer);
+  }, [gameKind, gamePhase, boxesReady, id]);
+
+  useEffect(() => {
     if (gameKind !== "reaction-sprint") return;
     const timer = setInterval(() => setGameClock(Date.now()), 100);
     return () => clearInterval(timer);
@@ -196,9 +210,16 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
   const untilGo = signalAt ? Date.parse(signalAt) - (gameClock + serverOffset) : null;
   const raceTimeLeft = deadline ? Math.max(0, Math.ceil((Date.parse(deadline) - gameClock - serverOffset) / 1000)) : null;
   const raceLive = gameKind === "reaction-sprint" && gamePhase === "answering";
+  const activeRace = gameKind === "reaction-sprint" && gameMode === "race";
+  const hasSprintSignal = gameKind === "reaction-sprint" && gameMode !== "race";
   return <section className="live-arena-panel" aria-label="ห้องกิจกรรมสองมิติ">
-    <div className="live-arena-meta"><span aria-live="polite">{ownId ? `${players.length} คนในห้อง` : "กำลังเข้าห้องกิจกรรม…"}</span><span className="live-keyboard">WASD หรือปุ่มลูกศร</span></div>
-    <div className="live-arena">
+    <div className="live-arena-meta"><span aria-live="polite">{ownId ? `${players.length} คนในห้อง` : "กำลังเข้าห้องกิจกรรม…"}</span>
+      <span className="live-keyboard">{activeRace ? "WASD / ลูกศร / จอยสติ๊ก · วิ่งไปทางขวา" : "WASD หรือปุ่มลูกศร"}</span></div>
+    <div className={`live-arena${activeRace ? " is-race" : ""}`}>
+      {activeRace && <>
+        <div className="live-race-line is-start" style={{ left: `${activityRaceStartX / activityWidth * 100}%` }}><span>เริ่ม</span></div>
+        <div className="live-race-line is-finish" style={{ left: `${activityRaceFinishX / activityWidth * 100}%` }}><span>🏁 เส้นชัย</span></div>
+      </>}
       {gameKind === "mystery-box" && boxes.map(([boxId, box]) => <button key={boxId} type="button" className="live-mystery-box"
         aria-label="กล่องเซอร์ไพรส์" title={nearestBox?.id === boxId ? "แตะเพื่อเปิดกล่อง" : "เดินเข้าใกล้เพื่อเปิด"}
         style={{ left: `${box.x / activityWidth * 100}%`, top: `${box.y / activityHeight * 100}%` }}
@@ -217,10 +238,25 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
     {gameKind === "mystery-box" && !teacher && <div className="live-game-action">
       {gameResult ? <p role="status">🎉 {gameResult.result.surprise}</p>
         : nearestBox ? <button className="button button-primary" disabled={!ownId} onClick={() => openBox(nearestBox.id)}>เปิดกล่องเซอร์ไพรส์</button>
-          : <p className="muted">เดินเข้าไปใกล้กล่องเพื่อเปิด · เปิดได้คนละหนึ่งกล่อง</p>}
+          : !boxesReady ? <p className="muted" role="status">{boxWaitExpired ? "ยังไม่ได้รับตำแหน่งกล่องจากบริการกิจกรรม · ลองโหลดหน้านี้ใหม่" : "กำลังโหลดตำแหน่งกล่อง…"}</p>
+            : <p className="muted">เดินเข้าไปใกล้กล่องเพื่อเปิด · เปิดได้คนละหนึ่งกล่อง</p>}
       {gameNotice && !gameResult && <p role="status">{gameNotice}</p>}
     </div>}
-    {gameKind === "reaction-sprint" && <div className="live-game-action" aria-live="polite">
+    {gameKind === "mystery-box" && teacher && gamePhase === "discussion" && !boxesReady
+      && <p className="notice" role="status">{boxWaitExpired ? "บริการกิจกรรมยังไม่ส่งตำแหน่งกล่อง · ตรวจสอบว่า Gallery ใช้ live-activity-v4 แล้ว" : "กำลังโหลดกล่องจากบริการกิจกรรม…"}</p>}
+    {activeRace && <div className="live-game-action live-race-action" aria-live="polite">
+      {gamePhase === "lobby" && <p>รอครูเริ่ม · เดินจากเส้นเริ่มไปยังเส้นชัย</p>}
+      {raceLive && <>
+        <strong className="live-sprint-signal">{untilGo !== null && untilGo > 0 ? `เตรียมตัว · ${Math.ceil(untilGo / 1000)}` : "ไป! วิ่งไปที่เส้นชัย"}</strong>
+        {untilGo !== null && untilGo <= 0 && raceTimeLeft !== null && <small>เหลือ {raceTimeLeft} วินาที</small>}
+        {!teacher && !raceEligible && <small>เข้ามาหลังเริ่มการแข่งขัน · ดูได้แต่ลงแข่งรอบนี้ไม่ทัน</small>}
+        {!teacher && raceEligible && gameResult?.result.falseStart && <p role="status">ออกตัวก่อนสัญญาณ รอบนี้ไม่มีสิทธิ์ลุ้น</p>}
+        {!teacher && raceEligible && typeof gameResult?.result.finishMs === "number" && <p role="status">เข้าเส้นชัยแล้ว · {gameResult.result.finishMs} มิลลิวินาที</p>}
+        {teacher && <small>นักเรียนบังคับตัวละครด้วย WASD, ปุ่มลูกศร หรือจอยสติ๊ก · รอบนี้จบใน 60 วินาที</small>}
+        {gameNotice && !gameResult && <p role="status">{gameNotice}</p>}
+      </>}
+    </div>}
+    {hasSprintSignal && <div className="live-game-action" aria-live="polite">
       {gamePhase === "lobby" && <p>รอครูเริ่มการแข่งขัน</p>}
       {raceLive && <>
         <strong className="live-sprint-signal">{untilGo !== null && untilGo > 0 ? `เตรียมตัว · ${Math.ceil(untilGo / 1000)}` : "ไป!"}</strong>

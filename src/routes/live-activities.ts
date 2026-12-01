@@ -5,7 +5,7 @@ import { readSessionUser, requireActor, requireStudent } from "../auth/session";
 import { sql } from "../db/client";
 import { storedFilePath } from "../file-storage";
 import { HttpError } from "../http-error";
-import { chooseReactionWinner, termKey, wordCloud, type ActivityKind, type PollSnapshot, type ReactionResult, type ReactionSelection } from "../live-activity-content";
+import { chooseRaceWinner, chooseReactionWinner, termKey, wordCloud, type ActivityKind, type PollSnapshot, type RaceResult, type ReactionResult, type ReactionSelection } from "../live-activity-content";
 import { gradeQuiz, referencedQuizImages, studentQuizQuestions, type QuizAnswers, type QuizContent } from "../quiz-core";
 import { checkRequestOrigin, cleanText } from "../security";
 
@@ -16,7 +16,7 @@ type Activity = {
   revision: number; deadline: Date | null; prompt: string | null; recap: string | null;
   includeInGradebook: boolean; content: QuizContent | null; serverNow: number;
   poll: PollSnapshot | null; pollCounts: number[] | null;
-  gameSettings: { surpriseMessages?: string[]; selection?: ReactionSelection } | null;
+  gameSettings: { surpriseMessages?: string[]; selection?: ReactionSelection; mode?: "race" | "reaction" } | null;
   gameStartedAt: Date | null; gameSignalAt: Date | null; gameOutcome: { selectedStudentId: string | null } | null;
 };
 type Viewer = { activity: Activity; teacher: boolean; studentId: string | null; accountId: string };
@@ -89,11 +89,16 @@ async function expireQuestion(viewer: Viewer, db: postgres.ISql) {
 
 async function finishReactionSprint(activity: Activity, db: postgres.ISql) {
   if (activity.kind !== "reaction-sprint" || activity.phase !== "answering" || !activity.deadline) return;
-  const results = await db<ReactionResult[]>`SELECT student_id AS "studentId", (result->>'reactionMs')::integer AS "reactionMs",
-      COALESCE((result->>'falseStart')::boolean, false) AS "falseStart"
-    FROM classroom.live_activity_game_results WHERE activity_id=${activity.id}`;
-  const selectedStudentId = chooseReactionWinner(results, activity.gameSettings?.selection ?? "last",
-    (students) => students[randomInt(students.length)]);
+  const selection = activity.gameSettings?.selection ?? "last";
+  const selectedStudentId = activity.gameSettings?.mode === "race"
+    ? chooseRaceWinner(await db<RaceResult[]>`SELECT student_id AS "studentId", (result->>'finishMs')::integer AS "finishMs",
+        COALESCE((result->>'falseStart')::boolean, false) AS "falseStart"
+      FROM classroom.live_activity_game_results WHERE activity_id=${activity.id} AND result ? 'finishMs'`, selection,
+      (students) => students[randomInt(students.length)])
+    : chooseReactionWinner(await db<ReactionResult[]>`SELECT student_id AS "studentId", (result->>'reactionMs')::integer AS "reactionMs",
+        COALESCE((result->>'falseStart')::boolean, false) AS "falseStart"
+      FROM classroom.live_activity_game_results WHERE activity_id=${activity.id} AND result ? 'reactionMs'`, selection,
+      (students) => students[randomInt(students.length)]);
   const [finished] = await db<{ revision: number }[]>`UPDATE classroom.live_activities
     SET phase='finished', deadline=NULL, game_signal_at=NULL,
       game_outcome=${db.json({ selectedStudentId })}, revision=revision+1
@@ -144,6 +149,7 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
     poll: poll && phase !== "lobby" && phase !== "cancelled" ? { ...poll, counts: pollCounts, voted: turnout[0]?.count ?? null } : null,
     terms: activity.kind === "word-cloud" ? wordCloud(ideas) : [],
     gameSettings: teacher ? activity.gameSettings : null,
+    gameMode: activity.kind === "reaction-sprint" ? activity.gameSettings?.mode ?? "reaction" : null,
     raceSelection: activity.kind === "reaction-sprint" ? activity.gameSettings?.selection ?? "last" : null,
     raceEligible: !studentId || phase === "lobby" || Boolean(joined[0] && activity.gameStartedAt && joined[0].joinedAt <= activity.gameStartedAt),
     gameSignalAt: activity.gameSignalAt?.toISOString() ?? null,
@@ -204,7 +210,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
       const gameKind = body.kind === "mystery-box" || body.kind === "reaction-sprint";
       const prompt = body.kind !== "quiz" && !gameKind ? cleanText(body.prompt ?? "", 1000) : null;
       let poll: PollSnapshot | null = null;
-      let gameSettings: { surpriseMessages?: string[]; selection?: ReactionSelection } | null = null;
+      let gameSettings: { surpriseMessages?: string[]; selection?: ReactionSelection; mode?: "race" | "reaction" } | null = null;
       if (body.kind === "poll") {
         const choices = body.pollChoices?.map((choice) => cleanText(choice, 120));
         if (!choices || new Set(choices.map(termKey)).size !== choices.length) {
@@ -218,7 +224,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
         if (messages.length < 2 || messages.length > 40) throw new HttpError(422, "ใส่ข้อความเซอร์ไพรส์ 2–40 ข้อความ");
         gameSettings = { surpriseMessages: messages };
       }
-      if (body.kind === "reaction-sprint") gameSettings = { selection: body.selection ?? "last" };
+      if (body.kind === "reaction-sprint") gameSettings = { mode: "race", selection: body.selection ?? "last" };
       const [activity] = await tx`INSERT INTO classroom.live_activities
         (classroom_id, quiz_id, lesson_id, title, kind, content_snapshot, prompt, question_seconds, poll_snapshot, game_settings)
         VALUES (${classroomId}, ${quiz ? body.quizId! : null}, ${body.lessonId ?? null}, ${title}, ${body.kind},
@@ -295,7 +301,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
       } else if (body.action === "open" && phase === "lobby" && activity.kind === "reaction-sprint") {
         await tx`WITH timing AS (SELECT clock_timestamp() + INTERVAL '3 seconds' + random() * INTERVAL '2 seconds' AS signal_at)
           UPDATE classroom.live_activities SET phase='answering', game_started_at=clock_timestamp(), game_signal_at=timing.signal_at,
-            deadline=timing.signal_at + INTERVAL '5 seconds', revision=revision+1
+            deadline=timing.signal_at + INTERVAL '60 seconds', revision=revision+1
           FROM timing WHERE id=${id}`;
       } else if (body.action === "open" && phase === "lobby" && activity.poll) {
         // The room index stays at the lobby for private ballots, even during a mixed-version rollout.
@@ -400,13 +406,15 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
       return sql`WITH outcome AS (SELECT game_outcome->>'selectedStudentId' AS "selectedStudentId"
         FROM classroom.live_activities WHERE id=${activity.id})
         SELECT s.id, s.display_name AS "displayName", s.student_number AS "studentNumber",
-          p.student_id IS NOT NULL AS joined, r.result, r.received_at AS "receivedAt",
+          p.student_id IS NOT NULL AS joined,
+          COALESCE(l.kind='reaction-sprint' AND l.game_settings->>'mode'='race' AND p.joined_at <= l.game_started_at, false) AS "raceEligible",
+          r.result, r.received_at AS "receivedAt",
           (s.id=outcome."selectedStudentId"::uuid) AS selected
-        FROM classroom.students s
+        FROM classroom.live_activities l JOIN classroom.students s ON s.classroom_id=l.classroom_id
         LEFT JOIN classroom.live_activity_participants p ON p.student_id=s.id AND p.activity_id=${activity.id}
         LEFT JOIN classroom.live_activity_game_results r ON r.student_id=s.id AND r.activity_id=${activity.id}
         CROSS JOIN outcome
-        WHERE s.classroom_id=${activity.classroomId} AND (s.archived_at IS NULL OR p.student_id IS NOT NULL)
+        WHERE l.id=${activity.id} AND s.classroom_id=${activity.classroomId} AND (s.archived_at IS NULL OR p.student_id IS NOT NULL)
         ORDER BY s.student_number NULLS LAST, s.display_name, s.id`;
     }
     return sql`SELECT s.id, s.display_name AS "displayName", s.student_number AS "studentNumber",
