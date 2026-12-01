@@ -209,8 +209,8 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
   .get("/classrooms/:classroomId/live-activities", async ({ params, request }) => {
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
-    const [activities, quizzes, lessons] = await Promise.all([
-      sql`SELECT l.id, l.title, l.kind, l.phase, l.created_at AS "createdAt", l.include_in_gradebook AS "includeInGradebook",
+    const [activities, quizzes, lessons, historyCounts] = await Promise.all([
+      sql`SELECT l.id, l.title, l.kind, l.phase, l.revision, l.created_at AS "createdAt", l.include_in_gradebook AS "includeInGradebook",
           COALESCE(p.published_title, p.title) AS "lessonTitle"
         FROM classroom.live_activities l LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id
         LEFT JOIN classroom.classroom_lessons a ON a.lesson_id=l.lesson_id AND a.classroom_id=l.classroom_id
@@ -222,9 +222,54 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
         JOIN classroom.lesson_pages p ON p.id=c.lesson_id
         WHERE c.classroom_id=${params.classroomId} AND p.owner_id=${actor.id} AND p.published_at IS NOT NULL AND p.trashed_at IS NULL
         ORDER BY p.published_title`,
+      sql<{ deletable: number; protected: number }[]>`SELECT
+          COUNT(*) FILTER (WHERE l.phase IN ('finished','cancelled') AND NOT l.include_in_gradebook)::int AS deletable,
+          COUNT(*) FILTER (WHERE l.phase NOT IN ('finished','cancelled') OR l.include_in_gradebook)::int AS protected
+        FROM classroom.live_activities l LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id
+        WHERE l.classroom_id=${params.classroomId} AND q.trashed_at IS NULL`,
     ]);
-    return { activities, quizzes, lessons };
+    return { activities, quizzes, lessons, historyCounts: historyCounts[0] ?? { deletable: 0, protected: 0 } };
   }, { params: classParams })
+  .delete("/classrooms/:classroomId/live-activities/history/clear", async ({ params, body, request }) => {
+    checkRequestOrigin(request);
+    const actor = await requireActor(request);
+    return sql.begin(async (tx) => {
+      await ownedClassroom(params.classroomId, actor.id, tx);
+      await tx`SELECT q.id FROM classroom.quizzes q
+        WHERE q.id IN (SELECT l.quiz_id FROM classroom.live_activities l WHERE l.classroom_id=${params.classroomId} AND l.quiz_id IS NOT NULL)
+          AND q.trashed_at IS NULL ORDER BY q.id FOR SHARE`;
+      const rows = await tx<{ id: string; phase: Phase; includeInGradebook: boolean }[]>`SELECT l.id, l.phase,
+          l.include_in_gradebook AS "includeInGradebook"
+        FROM classroom.live_activities l
+        LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id
+        WHERE l.classroom_id=${params.classroomId} AND q.trashed_at IS NULL
+        ORDER BY l.id FOR UPDATE OF l`;
+      const eligible = rows.filter((row) => ended(row.phase) && !row.includeInGradebook);
+      if (eligible.length !== body.expectedCount) {
+        throw new HttpError(409, "ประวัติกิจกรรมเปลี่ยนไปแล้ว กรุณาโหลดรายการใหม่และตรวจสอบจำนวนก่อนยืนยันอีกครั้ง");
+      }
+      const ids = eligible.map((row) => row.id);
+      if (ids.length) await tx`DELETE FROM classroom.live_activities WHERE classroom_id=${params.classroomId} AND id=ANY(${ids}::uuid[])`;
+      return { ok: true, deleted: ids.length };
+    });
+  }, { params: classParams, body: t.Object({ expectedCount: t.Integer({ minimum: 0 }) }) })
+  .delete("/classrooms/:classroomId/live-activities/:id", async ({ params, body, request }) => {
+    checkRequestOrigin(request);
+    const actor = await requireActor(request);
+    return sql.begin(async (tx) => {
+      await ownedClassroom(params.classroomId, actor.id, tx);
+      const [activity] = await tx<{ id: string; revision: number; phase: Phase; includeInGradebook: boolean }[]>`SELECT l.id, l.revision, l.phase,
+          l.include_in_gradebook AS "includeInGradebook"
+        FROM classroom.live_activities l LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id
+        WHERE l.id=${params.id} AND l.classroom_id=${params.classroomId} AND q.trashed_at IS NULL FOR UPDATE OF l`;
+      if (!activity) throw unavailable();
+      if (activity.revision !== body.expectedRevision || !ended(activity.phase) || activity.includeInGradebook) {
+        throw conflict();
+      }
+      await tx`DELETE FROM classroom.live_activities WHERE id=${params.id} AND classroom_id=${params.classroomId}`;
+      return { ok: true };
+    });
+  }, { params: t.Object({ classroomId: uuid, id: uuid }), body: t.Object({ expectedRevision: t.Integer({ minimum: 0 }) }) })
   .post("/classrooms/:classroomId/live-activities", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);

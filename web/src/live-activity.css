@@ -90,6 +90,14 @@
 .live-mode-tile:has(:focus-visible) { outline: 2px solid var(--stage-accent); outline-offset: 2px; }
 .live-setting-card { margin-top: .3rem; padding: clamp(.9rem, 2vw, 1.3rem); border: 1px solid #dce5ed; border-radius: 15px; background: #f7f9fc; max-width: 40rem; }
 .live-history { margin-top: 1.4rem; }
+.live-history-heading { display: flex; align-items: center; justify-content: space-between; gap: .8rem; flex-wrap: wrap; margin-bottom: .65rem; }
+.live-history-heading h3 { margin: 0; }
+.live-history-heading small, .live-history-protected { color: #596b7f; }
+.live-history-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .55rem; }
+.live-history-row .live-link { width: 100%; }
+.live-delete-one, .live-delete-history { color: #943c43; border-color: #e5c3c6; background: #fff8f8; white-space: nowrap; }
+.live-delete-one:hover:not(:disabled), .live-delete-history:hover:not(:disabled) { background: #ffeded; border-color: #cf969a; }
+.live-history-protected { padding: .4rem .65rem; text-align: right; font-size: .8rem; }
 .live-gradebook-switch { display: flex; align-items: center; gap: .65rem; margin: .8rem 0; }
 .live-gradebook-switch input { width: auto; }
 .live-arena-panel {
@@ -280,6 +288,8 @@
   .live-mode-picker .live-mode-tile { padding: .65rem; }
   .live-link { grid-template-columns: auto minmax(0,1fr); }
   .live-link span { grid-column: 2; grid-row: auto; }
+  .live-history-row { grid-template-columns: minmax(0, 1fr); gap: .15rem; }
+  .live-history-row > :is(button, small) { justify-self: end; }
   .live-arena-controls { gap: .2rem; }
   .live-game-action { padding-inline: .35rem; }
   .live-game-action .button { min-height: 44px; }

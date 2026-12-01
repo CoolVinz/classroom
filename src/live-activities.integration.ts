@@ -459,6 +459,60 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     await sql`UPDATE classroom.live_activities SET deadline=clock_timestamp()-INTERVAL '1 second' WHERE id=${emptyRace.id}`;
     expect(await read(hostToken, emptyRacePath)).toMatchObject({ phase: "finished", gameOutcome: { selectedStudentId: null } });
 
+    const historySingle = randomUUID(), historyBulk = randomUUID(), historyProtected = randomUUID();
+    await read(hostToken, path + "/gradebook", "PUT", { include: true });
+    await sql`INSERT INTO classroom.live_activities(id,classroom_id,quiz_id,lesson_id,title,kind,phase,content_snapshot,recap)
+      VALUES(${historySingle},${classroom},${quiz},${lesson},'History single','quiz','finished',${sql.json(content)},'Keep this recap until delete'),
+        (${historyBulk},${classroom},${quiz},${lesson},'History bulk','quiz','cancelled',${sql.json(content)},'Bulk recap'),
+        (${historyProtected},${classroom},${quiz},${lesson},'Graded history','quiz','finished',${sql.json(content)},'Keep grade')`;
+    await sql`UPDATE classroom.live_activities SET include_in_gradebook=true WHERE id=${historyProtected}`;
+    await sql`INSERT INTO classroom.live_activity_participants(activity_id,classroom_id,student_id)
+      VALUES(${historySingle},${classroom},${studentRows[0].id}),(${historyBulk},${classroom},${studentRows[0].id}),
+        (${historyProtected},${classroom},${studentRows[0].id})`;
+    await sql`INSERT INTO classroom.live_activity_choices(activity_id,student_id,question_index,choice_index)
+      VALUES(${historySingle},${studentRows[0].id},0,0),(${historyBulk},${studentRows[0].id},0,1),
+        (${historyProtected},${studentRows[0].id},0,0)`;
+    const hiddenHistoryIds = Array.from({ length: 105 }, () => randomUUID());
+    await sql`INSERT INTO classroom.live_activities(id,classroom_id,quiz_id,title,kind,phase,content_snapshot,created_at)
+      SELECT id,${classroom},${quiz},'History batch '||position,'quiz','finished',${sql.json(content)},
+        CASE WHEN position=1 THEN TIMESTAMPTZ '2000-01-01 00:00:00+00' ELSE NOW() END
+      FROM jsonb_to_recordset(${sql.json(hiddenHistoryIds.map((id, index) => ({ id, position: index + 1 })))}::jsonb) AS row_data(id uuid,position integer)`;
+    const historyPath = `/classrooms/${classroom}/live-activities`;
+    const singleDeletePath = historyPath + "/" + historySingle;
+    expect((await request(outsiderToken, singleDeletePath, "DELETE", { expectedRevision: 0 })).status).toBe(404);
+    expect((await request(studentTokens[2], singleDeletePath, "DELETE", { expectedRevision: 0 })).status).toBe(401);
+    expect((await request(hostToken, `/classrooms/${otherClassroom}/live-activities/history/clear`, "DELETE", { expectedCount: 0 })).status).toBe(404);
+    expect((await request(hostToken, singleDeletePath, "DELETE", { expectedRevision: 1 })).status).toBe(409);
+    expect(await read(studentTokens[0], `/student/live-activities?lessonId=${lesson}`)).toContainEqual(expect.objectContaining({ id: historySingle }));
+    await read(hostToken, singleDeletePath, "DELETE", { expectedRevision: 0 });
+    expect((await request(hostToken, "/live-activities/" + historySingle)).status).toBe(404);
+    expect(await read(studentTokens[0], `/student/live-activities?lessonId=${lesson}`)).not.toContainEqual(expect.objectContaining({ id: historySingle }));
+    expect(await sql`SELECT 1 FROM classroom.live_activity_participants WHERE activity_id=${historySingle}`).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM classroom.live_activity_choices WHERE activity_id=${historySingle}`).toHaveLength(0);
+    expect(await sql`SELECT id FROM classroom.quizzes WHERE id=${quiz}`).toMatchObject([{ id: quiz }]);
+    expect(await sql`SELECT id FROM classroom.lesson_pages WHERE id=${lesson}`).toMatchObject([{ id: lesson }]);
+    const historyList = await read(hostToken, historyPath);
+    expect(historyList.historyCounts.deletable).toBeGreaterThan(100);
+    expect(historyList.activities).toHaveLength(100);
+    expect(historyList.activities.some((activity: { id: string }) => activity.id === hiddenHistoryIds[0])).toBe(false);
+    expect(historyList.historyCounts.protected).toBeGreaterThanOrEqual(1);
+    expect((await request(hostToken, historyPath + "/" + historyProtected, "DELETE", { expectedRevision: 0 })).status).toBe(409);
+    expect((await request(hostToken, historyPath + "/history/clear", "DELETE", { expectedCount: historyList.historyCounts.deletable + 1 })).status).toBe(409);
+    const cleared = await read(hostToken, historyPath + "/history/clear", "DELETE", { expectedCount: historyList.historyCounts.deletable });
+    expect(cleared).toEqual({ ok: true, deleted: historyList.historyCounts.deletable });
+    expect((await request(hostToken, "/live-activities/" + historyBulk)).status).toBe(404);
+    expect(await sql`SELECT l.id,l.include_in_gradebook AS "includeInGradebook",c.owner_id AS "ownerId",c.archived_at AS "archivedAt",q.trashed_at AS "quizTrashedAt"
+      FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id
+      LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id WHERE l.id=${historyProtected}`)
+      .toMatchObject([{ id: historyProtected, includeInGradebook: true, ownerId: teacher, archivedAt: null, quizTrashedAt: null }]);
+    expect((await request(hostToken, "/live-activities/" + historyProtected)).status).toBe(200);
+    expect((await request(hostToken, path)).status).toBe(200);
+    expect(await sql`SELECT id FROM classroom.live_activities WHERE id=ANY(${hiddenHistoryIds}::uuid[])`).toHaveLength(0);
+    expect(await read(studentTokens[0], `/student/live-activities?lessonId=${lesson}`)).not.toContainEqual(expect.objectContaining({ id: historyBulk }));
+    const afterClear = await read(hostToken, historyPath);
+    expect(afterClear.historyCounts.deletable).toBe(0);
+    expect((await read(hostToken, `/classrooms/${classroom}/gradebook`)).items.some((item: { id: string }) => item.id === historyProtected)).toBe(true);
+
     await deleteSession(firstToken);
     expect((await request(firstToken, discussionPath)).status).toBe(401);
     if (contributor.connection.isOpen) await contributor.leave().catch(() => {});

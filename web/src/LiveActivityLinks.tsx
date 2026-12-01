@@ -9,7 +9,7 @@ const labels: Record<string, string> = {
 };
 export const livePhaseLabel = (phase: string, kind?: ActivityKind) => kind === "mystery-box" && phase === "discussion" ? "กำลังเปิดกล่อง"
   : kind === "reaction-sprint" && phase === "answering" ? "กำลังแข่ง" : labels[phase] ?? phase;
-export type LiveActivityLink = { id: string; title: string; kind: ActivityKind; phase: string; createdAt: string; classroomId?: string; classroomName?: string; lessonTitle?: string | null; includeInGradebook?: boolean };
+export type LiveActivityLink = { id: string; title: string; kind: ActivityKind; phase: string; revision?: number; createdAt: string; classroomId?: string; classroomName?: string; lessonTitle?: string | null; includeInGradebook?: boolean };
 const kindLabels: Record<ActivityKind, string> = {
   quiz: "เดินตอบแบบทดสอบ", discussion: "ระดมความคิดและสรุปบทเรียน", poll: "โหวตสด", "word-cloud": "กลุ่มคำสด",
   "mystery-box": "เดินเปิดกล่องสุ่ม", "reaction-sprint": "แข่งวิ่งถึงเส้นชัย",
@@ -27,7 +27,7 @@ const historyActions: Record<ActivityKind, string> = {
   "mystery-box": "ดูผลกล่องสุ่ม", "reaction-sprint": "ดูผลการแข่งขัน",
 };
 type Named = { id: string; title: string };
-type ActivityList = { activities: LiveActivityLink[]; quizzes: Named[]; lessons: Named[] };
+type ActivityList = { activities: LiveActivityLink[]; quizzes: Named[]; lessons: Named[]; historyCounts: { deletable: number; protected: number } };
 const message = (reason: unknown) => reason instanceof Error ? reason.message : "โหลดกิจกรรมสดไม่สำเร็จ";
 
 export function useStudentLiveActivities(classroomId?: string, lessonId?: string, refreshVersion?: number) {
@@ -115,6 +115,43 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
     finally { setBusy(false); }
   }
 
+  async function deleteRound(activity: LiveActivityLink) {
+    if (!window.confirm(`ลบประวัติกิจกรรม “${activity.title}” ถาวรหรือไม่? ผลลัพธ์ คำตอบ สรุป และลิงก์ของนักเรียนจะถูกลบ บทเรียนและแบบทดสอบต้นฉบับยังคงอยู่`)) return;
+    setError(""); setBusy(true);
+    try {
+      await api(path + "/" + activity.id, { method: "DELETE", body: JSON.stringify({ expectedRevision: activity.revision ?? 0 }) });
+      setRetry((value) => value + 1);
+    } catch (reason) {
+      setError(message(reason));
+      if (reason && typeof reason === "object" && "status" in reason && reason.status === 409) {
+        try {
+          setData(await api<ActivityList>(path));
+          setError("ประวัติกิจกรรมเปลี่ยนไปแล้ว รายการล่าสุดถูกโหลดแล้ว กรุณาตรวจสอบและยืนยันอีกครั้ง");
+        } catch { /* Keep the original conflict message and explicit reload action. */ }
+      }
+    }
+    finally { setBusy(false); }
+  }
+
+  async function clearHistory() {
+    const { deletable, protected: protectedCount } = data?.historyCounts ?? { deletable: 0, protected: 0 };
+    if (!deletable || !window.confirm(`ลบประวัติกิจกรรมสด ${deletable} รอบในห้องนี้ถาวรหรือไม่?\n\nจะลบผลลัพธ์ คำตอบ สรุป และลิงก์ของนักเรียน ส่วนบทเรียนและแบบทดสอบต้นฉบับจะยังอยู่\n\nเก็บไว้ ${protectedCount} รอบ: กิจกรรมที่ยังดำเนินอยู่หรือรวมคะแนนในสมุดคะแนน`)) return;
+    setError(""); setBusy(true);
+    try {
+      await api(path + "/history/clear", { method: "DELETE", body: JSON.stringify({ expectedCount: deletable }) });
+      setRetry((value) => value + 1);
+    } catch (reason) {
+      setError(message(reason));
+      if (reason && typeof reason === "object" && "status" in reason && reason.status === 409) {
+        try {
+          setData(await api<ActivityList>(path));
+          setError("จำนวนประวัติกิจกรรมเปลี่ยนไปแล้ว โหลดจำนวนล่าสุดแล้ว กรุณาตรวจสอบก่อนยืนยันอีกครั้ง");
+        } catch { /* Keep the original conflict message and explicit reload action. */ }
+      }
+    }
+    finally { setBusy(false); }
+  }
+
   const active = data?.activities.find((activity) => activity.phase !== "finished" && activity.phase !== "cancelled");
   return <section className="panel live-links">
     <header className="panel-heading"><div><h2>กิจกรรมสด</h2></div></header>
@@ -177,10 +214,20 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
           <button className="button button-primary" disabled={busy || (kind === "quiz" && !quizId)}>{busy ? "กำลังสร้างห้อง…" : "เปิดห้องรอ"}</button>
         </div>
       </form>}
-    {!!data?.activities.length && <div className="live-history"><h3>ประวัติกิจกรรม</h3>
-      {data.activities.map((activity) => <a className="live-link" data-kind={activity.kind} key={activity.id} href={liveActivityPath(activity.id)}>
-        <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[activity.kind]}</i>
-        <strong>{activity.title}</strong><small>{livePhaseLabel(activity.phase, activity.kind)}{activity.includeInGradebook ? " · อยู่ในสมุดคะแนน" : ""}</small><span>เปิด ↗</span></a>)}
+    {!!data?.activities.length && <div className="live-history"><div className="live-history-heading"><div><h3>ประวัติกิจกรรม</h3><small>แสดงรายการล่าสุด {data.activities.length} รายการ · ล้างประวัติได้ทั้งห้อง</small></div>
+      {!!data.historyCounts.deletable && <button type="button" className="button live-delete-history" disabled={busy} onClick={() => void clearHistory()}>ล้างประวัติ ({data.historyCounts.deletable})</button>}
+    </div>
+      {data.activities.map((activity) => {
+        const protectedRound = activity.phase !== "finished" && activity.phase !== "cancelled" || activity.includeInGradebook;
+        return <div className="live-history-row" data-kind={activity.kind} key={activity.id}>
+          <a className="live-link" href={liveActivityPath(activity.id)}>
+            <i className="live-mode-icon" aria-hidden="true">{liveActivityIcons[activity.kind]}</i>
+            <strong>{activity.title}</strong><small>{livePhaseLabel(activity.phase, activity.kind)}{activity.includeInGradebook ? " · อยู่ในสมุดคะแนน" : ""}</small><span>เปิด ↗</span>
+          </a>
+          {protectedRound ? <small className="live-history-protected">เก็บไว้{activity.includeInGradebook ? " · รวมคะแนนในสมุดคะแนน" : " · กำลังดำเนินกิจกรรม"}</small>
+            : <button type="button" className="button live-delete-one" disabled={busy} onClick={() => void deleteRound(activity)}>ลบ</button>}
+        </div>;
+      })}
     </div>}
   </section>;
 }
