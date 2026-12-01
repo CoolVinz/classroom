@@ -74,6 +74,40 @@ const idParams = { params: t.Object({ classroomId: t.String(), setId: t.String()
 const actionParams = { params: t.Object({ classroomId: t.String(), setId: t.String(), action: t.String() }) };
 
 export const groupSetRoutes = new Elysia({ prefix: "/api" })
+  .get("/classrooms/:classroomId/random-picker", async ({ params, request, set }) => {
+    set.headers["cache-control"] = "private, no-store";
+    const actor = await requireActor(request);
+    await ownedClass(actor, params.classroomId);
+    const [students, sets] = await Promise.all([
+      sql`SELECT s.id, s.display_name AS "name", s.student_number AS "number",
+          CASE WHEN a.id IS NOT NULL THEN jsonb_build_object(
+            'skinColor', a.avatar_settings->'skinColor', 'hairColor', a.avatar_settings->'hairColor',
+            'shirtColor', a.avatar_settings->'shirtColor', 'trousersColor', a.avatar_settings->'trousersColor',
+            'hairStyle', a.avatar_settings->'hairStyle', 'hatStyle', a.avatar_settings->'hatStyle',
+            'glassesStyle', a.avatar_settings->'glassesStyle', 'shoeStyle', a.avatar_settings->'shoeStyle',
+            'hatColor', a.avatar_settings->'hatColor', 'glassesColor', a.avatar_settings->'glassesColor',
+            'shoeColor', a.avatar_settings->'shoeColor'
+          ) END AS appearance
+        FROM classroom.students s LEFT JOIN classroom.student_accounts a ON a.id = s.account_id
+        WHERE s.classroom_id = ${params.classroomId} AND s.archived_at IS NULL
+        ORDER BY s.student_number NULLS LAST, s.display_name, s.id`,
+      sql`WITH teams AS (
+          SELECT g.id, g.name, g.group_set_id, g.created_at,
+            jsonb_agg(s.id ORDER BY s.student_number NULLS LAST, s.display_name, s.id) AS members
+          FROM classroom.student_groups g JOIN classroom.group_memberships m
+            ON m.group_id = g.id AND m.group_set_id = g.group_set_id
+          JOIN classroom.students s ON s.id = m.student_id AND s.classroom_id = g.classroom_id AND s.archived_at IS NULL
+          WHERE g.classroom_id = ${params.classroomId} GROUP BY g.id
+        )
+        SELECT gs.id, gs.title,
+          jsonb_agg(jsonb_build_object('id', t.id, 'name', t.name, 'members', t.members)
+            ORDER BY t.created_at, t.id) AS groups
+        FROM classroom.group_sets gs JOIN teams t ON t.group_set_id = gs.id
+        WHERE gs.classroom_id = ${params.classroomId} AND gs.status <> 'archived'
+        GROUP BY gs.id ORDER BY gs.created_at DESC, gs.id`,
+    ]);
+    return { students, sets };
+  }, { params: t.Object({ classroomId: t.String({ format: "uuid" }) }) })
   .get("/classrooms/:classroomId/group-sets", async ({ params, request }) => {
     const actor = await requireActor(request); await ownedClass(actor, params.classroomId); return teacherSets(params.classroomId);
   })

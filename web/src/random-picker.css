@@ -1,0 +1,87 @@
+.picker-panel { min-width: 0; }
+.picker-heading, .picker-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.picker-heading { justify-content: space-between; }
+.picker-heading p { margin: 4px 0 0; }
+.picker-layout { display: grid; grid-template-columns: minmax(200px, .82fr) minmax(0, 2fr); gap: 16px; padding: 0 clamp(12px, 2.5vw, 24px) 20px; }
+.picker-controls { display: grid; align-content: start; gap: 12px; min-width: 0; }
+.picker-controls fieldset { display: grid; gap: 11px; min-width: 0; margin: 0; border: 0; padding: 0; }
+.picker-controls label { display: grid; gap: 5px; font-size: .9rem; }
+.picker-controls input, .picker-controls select {
+  width: 100%; min-width: 0; min-height: 42px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: white; color: var(--ink); font: inherit;
+}
+.picker-remaining { margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; }
+.picker-remaining strong { color: #186154; }
+.picker-eligible { min-width: 0; font-size: .88rem; overflow-wrap: anywhere; }
+.picker-eligible summary { cursor: pointer; }
+.picker-eligible ul { max-height: 145px; overflow: auto; padding-inline-start: 22px; }
+.picker-draw { justify-content: center; }
+.picker-stage {
+  display: grid; align-content: center; justify-items: center; gap: 14px; overflow: hidden; min-width: 0; min-height: 320px;
+  padding: clamp(12px, 3vw, 24px); border-radius: 12px; border: 1px solid #d4e4de;
+  background: radial-gradient(ellipse at 50% 0, #dcefe5, #f8faf4 73%); color: #183b34;
+}
+.picker-stage-label { margin: 0; font-size: .9rem; font-weight: 600; }
+.picker-result { width: 100%; text-align: center; overflow-wrap: anywhere; }
+.picker-result h3, .picker-result p { margin: 0 0 10px; }
+.picker-winners { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 142px), 1fr)); gap: 8px; list-style: none; padding: 0; margin: 0 0 8px; }
+.picker-winners > li { min-width: 0; padding: 10px; background: #fffc; border: 1px solid #c9ded5; border-radius: 9px; }
+.picker-winners ul { list-style: none; margin: 6px 0 0; padding: 0; font-size: .83rem; }
+.picker-history { width: 100%; min-width: 0; overflow-wrap: anywhere; font-size: .88rem; }
+.picker-history summary { cursor: pointer; width: fit-content; }
+.picker-history li + li { margin-top: 5px; }
+.picker-sprites { display: flex; justify-content: center; align-items: center; gap: 0; }
+.picker-sprite.live-avatar { position: relative; width: 38px; flex: 0 0 38px; transform: none; }
+.picker-sprites:has(.picker-sprite:only-child) .picker-sprite { width: 53px; flex-basis: 53px; }
+.picker-full { width: 100%; height: 100%; overflow: auto; background: #f9fbf7; border-radius: 0; }
+.picker-window { position: fixed; z-index: 100; inset: 0; }
+.picker-full .picker-layout { grid-template-columns: minmax(210px, .7fr) minmax(0, 3fr); }
+.picker-full .picker-stage { min-height: min(70vh, 760px); }
+.picker-full .picker-result h3 { font-size: clamp(1.4rem, 3vw, 2.35rem); }
+.picker-animation { display: grid; place-items: center; width: 100%; min-height: 210px; }
+.picker-wheel { position: relative; width: min(75%, 224px); aspect-ratio: 1; }
+.picker-wheel-marker {
+  position: absolute; inset: -8px auto auto 50%; z-index: 2; transform: translateX(-50%);
+  width: 25px; height: 25px; background: #163a37; clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.picker-wheel-disc { width: 100%; height: 100%; border: 5px solid white; border-radius: 50%; position: relative; animation: picker-spin 2.18s cubic-bezier(.16,.68,.21,1) both; }
+.picker-wheel-disc span {
+  max-width: 28%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; position: absolute; transform: translate(-50%, -50%);
+  color: white; font-size: .69rem; font-weight: 700; text-shadow: 0 1px #1119;
+}
+@keyframes picker-spin { from { transform: rotate(16deg); } to { transform: rotate(var(--spin)); } }
+.picker-race { width: 100%; display: grid; gap: 6px; }
+.picker-lane { position: relative; min-height: 35px; background: #fff9; border-bottom: 1px dashed #a2c6b8; }
+.picker-lane::after {
+  content: ""; position: absolute; inset: 0 22% 0 auto; width: 12px;
+  background: repeating-conic-gradient(#1f4b42 0% 25%, white 0% 50%) 0 0 / 8px 8px;
+}
+.picker-runner { position: relative; z-index: 1; display: flex; align-items: center; gap: 4px; width: min(20%, 120px); animation: picker-run 2.14s ease-out both; }
+.picker-runner.first { animation-timing-function: cubic-bezier(.21,.33,.58,1); }
+.picker-runner .picker-sprites { flex: 0; }
+.picker-runner .picker-sprites .picker-sprite { width: 21px; flex-basis: 21px; }
+.picker-runner .picker-sprite:not(:first-child) { display: none; }
+.picker-runner span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .72rem; }
+@keyframes picker-run { from { left: 0; } to { left: var(--distance); } }
+.picker-shuffle { width: min(100%, 240px); height: 150px; position: relative; overflow: hidden; border-radius: 12px; }
+.picker-shuffle-card {
+  position: absolute; inset: 0; display: grid; align-content: center; gap: 8px; text-align: center; padding: 8px;
+  background: #fff; border: 1px solid #cadfd5; border-radius: 12px; animation: picker-card calc(245ms + var(--hold) * 1800ms) calc(var(--step) * 245ms) both;
+}
+.picker-shuffle-card strong { overflow-wrap: anywhere; }
+@keyframes picker-card {
+  0% { opacity: 0; transform: translateX(36%); }
+  14%, 89% { opacity: 1; transform: translateX(0); }
+  100% { opacity: 0; transform: translateX(-36%); }
+}
+.picker-boxes { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: clamp(8px, 2vw, 17px); }
+.picker-box { position: relative; width: clamp(43px, 8vw, 70px); aspect-ratio: 1.12; border-radius: 4px 4px 8px 8px; background: var(--box-color); box-shadow: inset 0 -7px #0003; animation: picker-box-bounce 690ms var(--delay) ease-in-out infinite alternate; }
+.picker-box::after { content: ""; position: absolute; z-index: 1; inset: 0 38%; background: #ffe5a0; }
+.picker-box i { position: absolute; inset: -8px -3px auto; height: 14px; border-radius: 4px; background: var(--box-color); border-bottom: 2px solid #0004; z-index: 2; animation: picker-box-open .4s calc(1.58s + var(--delay) / 2) ease-out both; }
+@keyframes picker-box-bounce { from { transform: translateY(0) rotate(-3deg); } to { transform: translateY(-17px) rotate(4deg); } }
+@keyframes picker-box-open { to { transform: translateY(-19px) rotate(-19deg); } }
+@media (max-width: 650px) {
+  .picker-layout, .picker-full .picker-layout { grid-template-columns: minmax(0, 1fr); }
+  .picker-full .picker-stage, .picker-stage { min-height: 275px; }
+}
+@media (prefers-reduced-motion: reduce) { .picker-animation * { animation: none !important; } }

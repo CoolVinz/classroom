@@ -17,6 +17,7 @@ Let an authenticated teacher create and manage their own classrooms and student 
 - Edit student name/number/code/email; archive or restore a student without deleting history. Permanent removal is a separate confirmed action that deletes that student's attendance, attributed files, and roster membership from this classroom only.
 - Create multiple independent group sets for different projects or equipment sessions. Each can limit students per group, total groups, or both; students beyond combined capacity remain unassigned.
 - Teachers create named groups, move students, preview a balanced random split, and apply it only if the set revision and roster snapshot still match. Sets move through private draft, open, locked, and archived states; teachers can edit locked sets and reopen them.
+- In **สุ่มนักเรียนและกลุ่ม**, draw individuals, teams from a saved set, or temporary teams. Temporary teams can be drawn in batches by size or balanced across everyone remaining. Choose a name wheel, avatar shuffle, avatar race, or mystery boxes. The picker can run fullscreen with optional motion. Each classroom and mode keeps its own no-repeat history on the teacher’s browser. Undo restores one batch and Reset restores the selected pool. Temporary teams exist only in the picker.
 - Students see only open or locked sets. In an open set they can create a group (joining it), join or switch groups, or leave. Capacity is checked transactionally. Archiving a student removes their group membership; restoring leaves them unassigned.
 - A verified student Google email links matching active roster rows across classrooms on sign-in or on refreshing the student home. Teachers can edit a roster email when it is missing or incorrect. Students can view all linked classrooms and filter assignments by classroom.
 
@@ -41,6 +42,7 @@ Let an authenticated teacher create and manage their own classrooms and student 
 ```text
 UI: web/src/App.tsx (ClassList, ClassDetail tabs, Roster); web/src/ClassroomGroups.tsx (teacher group sets); web/src/StudentGroups.tsx (student self-management)
 API and ownership: src/routes/classrooms.ts (roster); src/routes/group-sets.ts (teacher/student groups and transactional capacity)
+Classroom random picker and draw rules: web/src/RandomPicker.tsx, src/random-picker.ts
 Import preview, header/headerless mapping, and number-only reimport: web/src/StudentRosterImport.tsx, web/src/roster-import.ts
 Import API: src/routes/coursework.ts
 Auth and owner scope: src/auth/session.ts

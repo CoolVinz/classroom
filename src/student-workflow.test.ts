@@ -261,6 +261,17 @@ describe("student submission API", () => {
       expect((await app.handle(new Request("http://localhost/api/student/group-sets", { headers: studentHeaders })).then((r) => r.json()) as { setId: string }[]).some((s) => s.setId === groupSet.id)).toBe(false);
       expect((await app.handle(new Request(`http://localhost/api/classrooms/${roomA}/group-sets/${groupSet.id}/open`, { method: "POST", headers: teacherHeaders }))).status).toBe(200);
       expect((await app.handle(new Request(`http://localhost/api/classrooms/${roomA}/group-sets/${groupSet.id}/memberships/${studentA}`, { method: "PUT", headers: { ...teacherHeaders, "content-type": "application/json" }, body: JSON.stringify({ groupId: firstGroup.id }) }))).status).toBe(200);
+      const readPicker = (headers: HeadersInit) => app.handle(new Request(`http://localhost/api/classrooms/${roomA}/random-picker`, { headers }));
+      expect((await readPicker(studentHeaders)).status).toBe(401);
+      expect((await readPicker({ cookie: `classroom_session=${otherTeacherToken}` })).status).toBe(404);
+      const pickerResponse = await readPicker(teacherHeaders);
+      expect(pickerResponse.status).toBe(200);
+      expect(pickerResponse.headers.get("cache-control")).toBe("private, no-store");
+      const picker = await pickerResponse.json() as { students: { id: string; appearance: object | null }[]; sets: { id: string; groups: object[] }[] };
+      expect(picker.students.find(({ id }) => id === studentA)?.appearance).toMatchObject({ skinColor: expect.any(String) });
+      expect(Object.keys(picker.students[0]!).sort()).toEqual(["appearance", "id", "name", "number"]);
+      expect(picker.students.some(({ id }) => id === studentC)).toBe(false);
+      expect(picker.sets.find(({ id }) => id === groupSet.id)?.groups).toEqual([{ id: firstGroup.id, name: "Blue", members: [studentA] }]);
       const studentGroups = () => app.handle(new Request("http://localhost/api/student/group-sets", { headers: studentHeaders }));
       expect((await studentGroups().then((r) => r.json()) as { setId: string; myGroupId: string }[]).find((s) => s.setId === groupSet.id)?.myGroupId).toBe(firstGroup.id);
       expect((await app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/group-sets/${groupSet.id}/groups/${secondGroup.id}/join`, { method: "POST", headers: studentHeaders }))).status).toBe(200);

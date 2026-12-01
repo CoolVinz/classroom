@@ -2,24 +2,17 @@ import { Client, type Room } from "@colyseus/sdk";
 import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { activityHeight, activityWidth, choiceColors, choiceZones } from "../../gallery-server/src/live-activity-layout.mjs";
 import { ApiError, api } from "./api";
-import type { AvatarAppearance } from "./gallery-avatar";
+import type { AvatarAppearance } from "./avatar-appearance";
+import { AvatarSprite } from "./AvatarSprite";
 
 type Player = AvatarAppearance & { x: number; y: number; selected: number; displayName: string; role: string };
 type ArenaState = { players: Map<string, Player>; questionIndex: number; phase: string };
 type ArenaChoice = { id: string; text: string; imageId: string | null };
 
 function Avatar({ player, own }: { player: Player; own: boolean }) {
-  const style = {
-    left: `${player.x / activityWidth * 100}%`, top: `${player.y / activityHeight * 100}%`,
-    "--skin": player.skinColor, "--hair": player.hairColor, "--shirt": player.shirtColor, "--legs": player.trousersColor,
-    "--hat": player.hatColor, "--glasses": player.glassesColor, "--shoes": player.shoeColor,
-  } as CSSProperties;
-  return <div className={`live-avatar${own ? " is-self" : ""}`} style={style}
-    data-hair={player.hairStyle} data-hat={player.hatStyle} data-glasses={player.glassesStyle} data-shoes={player.shoeStyle}>
-    <i className="live-avatar-tail"/><i className="live-avatar-head"/><i className="live-avatar-hat"/>
-    <i className="live-avatar-glasses"/><i className="live-avatar-body"/><i className="live-avatar-legs"/>
-    <small>{player.displayName}{player.role === "teacher" ? " · ครู" : ""}</small>
-  </div>;
+  return <AvatarSprite appearance={player} className={own ? "is-self" : ""}
+    style={{ left: `${player.x / activityWidth * 100}%`, top: `${player.y / activityHeight * 100}%` }}
+    label={player.displayName + (player.role === "teacher" ? " · ครู" : "")} />;
 }
 
 export function LiveActivityArena({ id, path, questionIndex, answering, teacher, choices, correctChoiceId, selected, walkPoll = false }: {
