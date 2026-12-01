@@ -5,7 +5,7 @@ import { readSessionUser, requireActor, requireStudent } from "../auth/session";
 import { sql } from "../db/client";
 import { storedFilePath } from "../file-storage";
 import { HttpError } from "../http-error";
-import { chooseRaceWinner, chooseReactionWinner, termKey, wordCloud, type ActivityKind, type PollSnapshot, type RaceResult, type ReactionResult, type ReactionSelection } from "../live-activity-content";
+import { avatarRaceSeconds, chooseRaceWinner, chooseReactionWinner, termKey, wordCloud, type ActivityKind, type PollSnapshot, type RaceResult, type RaceStatus, type ReactionResult, type ReactionSelection } from "../live-activity-content";
 import { gradeQuiz, referencedQuizImages, studentQuizQuestions, type QuizAnswers, type QuizContent } from "../quiz-core";
 import { checkRequestOrigin, cleanText } from "../security";
 
@@ -28,6 +28,24 @@ const classParams = t.Object({ classroomId: uuid });
 const ended = (phase: Phase) => phase === "finished" || phase === "cancelled";
 const unavailable = () => new HttpError(404, "ไม่พบกิจกรรมสดนี้");
 const conflict = () => new HttpError(409, "สถานะกิจกรรมเปลี่ยนไปแล้ว กรุณาลองอีกครั้ง");
+
+async function checkLiveGamesService() {
+  const unavailable = () => new HttpError(503, "เชื่อมต่อบริการกิจกรรมสดไม่ได้ กรุณากดเริ่มกิจกรรมอีกครั้งเมื่อบริการพร้อม");
+  let protocol: string;
+  try {
+    const endpoint = new URL("/__live_activity_protocol", process.env.GALLERY_WS_URL);
+    if (endpoint.protocol === "wss:") endpoint.protocol = "https:";
+    if (endpoint.protocol === "ws:") endpoint.protocol = "http:";
+    const response = await fetch(endpoint, { redirect: "error", cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!response.ok) throw unavailable();
+    protocol = (await response.text()).trim();
+  } catch {
+    throw unavailable();
+  }
+  if (protocol !== "live-activity-v4") {
+    throw new HttpError(503, "บริการกิจกรรมสดยังเป็นรุ่นเก่า กรุณากดเริ่มกิจกรรมอีกครั้งหลังอัปเดตบริการ");
+  }
+}
 
 async function ownedClassroom(classroomId: string, ownerId: string, db: postgres.ISql = sql) {
   const [room] = await db`SELECT id FROM classroom.classrooms WHERE id = ${classroomId}
@@ -130,7 +148,7 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
     poll && teacher && phase === "answering" ? sql<{ count: number }[]>`SELECT COUNT(*)::int AS count
       FROM classroom.live_activity_choices WHERE activity_id=${id} AND question_index=0 AND choice_index IS NOT NULL` : [],
     studentId && ["mystery-box", "reaction-sprint"].includes(activity.kind)
-      ? sql<{ result: object; receivedAt: Date }[]>`SELECT result, received_at AS "receivedAt"
+      ? sql<{ result: { finishMs?: number; falseStart?: boolean }; receivedAt: Date }[]>`SELECT result, received_at AS "receivedAt"
         FROM classroom.live_activity_game_results WHERE activity_id=${id} AND student_id=${studentId}` : [],
     teacher && activity.kind === "mystery-box"
       ? sql<{ count: number }[]>`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results WHERE activity_id=${id}` : [],
@@ -143,7 +161,17 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
     ? gradeQuiz(content, answersFor(content, ownLockedPicks)).score : null;
   const remainingQuestion = question && !ended(phase);
   const [winner] = activity.kind === "reaction-sprint" && activity.gameOutcome?.selectedStudentId
-    ? await sql<{ displayName: string }[]>`SELECT display_name AS "displayName" FROM classroom.students WHERE id=${activity.gameOutcome.selectedStudentId}` : [];
+    ? await sql<{ displayName: string }[]>`SELECT display_name AS "displayName" FROM classroom.students
+        WHERE id=${activity.gameOutcome.selectedStudentId} AND classroom_id=${activity.classroomId}` : [];
+  const raceEligible = !studentId || phase === "lobby" || Boolean(joined[0] && activity.gameStartedAt && joined[0].joinedAt <= activity.gameStartedAt);
+  const gameResult = gameResults[0] ?? null;
+  let raceStatus: RaceStatus | null = null;
+  if (studentId && phase === "finished" && activity.gameSettings?.mode === "race") {
+    if (activity.gameOutcome?.selectedStudentId === studentId) raceStatus = "won";
+    else if (gameResult?.result.falseStart) raceStatus = "false-start";
+    else if (typeof gameResult?.result.finishMs === "number") raceStatus = "finished";
+    else raceStatus = raceEligible ? "did-not-finish" : "spectator";
+  }
   return {
     ...activity, teacher, joined: Boolean(joined.length), selected,
     poll: poll && phase !== "lobby" && phase !== "cancelled" ? { ...poll, counts: pollCounts, voted: turnout[0]?.count ?? null } : null,
@@ -151,10 +179,10 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
     gameSettings: teacher ? activity.gameSettings : null,
     gameMode: activity.kind === "reaction-sprint" ? activity.gameSettings?.mode ?? "reaction" : null,
     raceSelection: activity.kind === "reaction-sprint" ? activity.gameSettings?.selection ?? "last" : null,
-    raceEligible: !studentId || phase === "lobby" || Boolean(joined[0] && activity.gameStartedAt && joined[0].joinedAt <= activity.gameStartedAt),
+    raceEligible, raceStatus,
     gameSignalAt: activity.gameSignalAt?.toISOString() ?? null,
     gameOutcome: activity.gameOutcome ? { ...activity.gameOutcome, selectedDisplayName: winner?.displayName ?? null } : null,
-    gameResult: gameResults[0] ?? null,
+    gameResult,
     gameProgress: gameProgress[0]?.count ?? null,
     questionCount: content?.questions.length ?? 0,
     maxScore: content?.questions.reduce((total, item) => total + item.points, 0) ?? 0, score, ideas,
@@ -290,6 +318,11 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
   .post("/live-activities/:id/command", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     await requireActor(request);
+    if (body.action === "open") {
+      const { activity } = await getViewer(request, params.id);
+      if (activity.revision !== body.revision || activity.phase !== "lobby") throw conflict();
+      if (activity.kind === "mystery-box" || activity.kind === "reaction-sprint") await checkLiveGamesService();
+    }
     return sql.begin(async (tx) => {
       const viewer = await getViewer(request, params.id, tx, true);
       if (!viewer.teacher) throw unavailable();
@@ -301,7 +334,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
       } else if (body.action === "open" && phase === "lobby" && activity.kind === "reaction-sprint") {
         await tx`WITH timing AS (SELECT clock_timestamp() + INTERVAL '3 seconds' + random() * INTERVAL '2 seconds' AS signal_at)
           UPDATE classroom.live_activities SET phase='answering', game_started_at=clock_timestamp(), game_signal_at=timing.signal_at,
-            deadline=timing.signal_at + INTERVAL '60 seconds', revision=revision+1
+            deadline=timing.signal_at + ${activity.gameSettings?.mode === "race" ? avatarRaceSeconds : 5}::integer * INTERVAL '1 second', revision=revision+1
           FROM timing WHERE id=${id}`;
       } else if (body.action === "open" && phase === "lobby" && activity.poll) {
         // The room index stays at the lobby for private ballots, even during a mixed-version rollout.

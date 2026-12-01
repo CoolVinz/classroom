@@ -105,6 +105,8 @@
 .live-mystery-box:not(:disabled) { outline: 3px solid #f4d36a; }
 .live-game-action { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: .6rem; padding: .65rem; text-align: center; }
 .live-game-action p { margin: 0; }
+.live-page .live-winner { background: #e1f4e5; color: #174f32; font-weight: 700; }
+.live-card p.live-winner { padding: .6rem .8rem; border-radius: .65rem; }
 .live-game-action small { color: #4a655a; }
 .live-sprint-signal { display: block; width: 100%; color: #166c46; font-size: clamp(1.4rem,5vw,2.4rem); text-align: center; }
 .live-avatar {

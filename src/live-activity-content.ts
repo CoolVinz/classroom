@@ -4,6 +4,8 @@ export type PollSnapshot = { mode: PollMode; choices: string[] };
 export type ReactionSelection = "first" | "last";
 export type ReactionResult = { studentId: string; reactionMs: number; falseStart: boolean };
 export type RaceResult = { studentId: string; finishMs: number; falseStart: boolean };
+export type RaceStatus = "won" | "finished" | "did-not-finish" | "false-start" | "spectator";
+export const avatarRaceSeconds = 15;
 
 export function chooseReactionWinner(results: ReactionResult[], selection: ReactionSelection,
   chooseTie: (students: string[]) => string = (students) => students[Math.floor(Math.random() * students.length)]): string | null {

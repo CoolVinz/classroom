@@ -278,6 +278,24 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
 
     const mystery = await read(hostToken, createPath, "POST", { kind: "mystery-box", title: "Synthetic boxes", surpriseMessages: ["ขยับตัว", "ชมเพื่อน"] });
     const mysteryPath = "/live-activities/" + mystery.id;
+    const lobby = await read(hostToken, mysteryPath);
+    const start = () => request(hostToken, mysteryPath + "/command", "POST", { action: "open", revision: lobby.revision });
+    const currentGallery = process.env.GALLERY_WS_URL;
+    const oldGallery = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("live-activity-v2") });
+    try {
+      process.env.GALLERY_WS_URL = oldGallery.url.origin;
+      const outdated = await start();
+      expect(outdated.status).toBe(503);
+      expect(await outdated.json()).toMatchObject({ error: expect.stringContaining("รุ่นเก่า") });
+      delete process.env.GALLERY_WS_URL;
+      const unavailable = await start();
+      expect(unavailable.status).toBe(503);
+      expect(await unavailable.json()).toMatchObject({ error: expect.stringContaining("เชื่อมต่อ") });
+      expect(await read(hostToken, mysteryPath)).toMatchObject({ phase: "lobby", revision: lobby.revision });
+    } finally {
+      oldGallery.stop(true);
+      process.env.GALLERY_WS_URL = currentGallery;
+    }
     const { room: boxHunter } = await connect(firstToken, mystery.id);
     await command("open", undefined, mysteryPath);
     await waitFor(() => boxHunter.state?.phase === "discussion" && boxHunter.state.boxesReady && boxHunter.state.boxes?.size === 50);
@@ -285,6 +303,12 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     await waitFor(async () => (await read(firstToken, mysteryPath)).gameResult?.result?.surprise);
     const boxResult = await read(firstToken, mysteryPath);
     expect(["ขยับตัว", "ชมเพื่อน"]).toContain(boxResult.gameResult.result.surprise);
+    await waitFor(() => boxHunter.state.boxes.has("51") && !boxHunter.state.boxes.has("1"));
+    let repeatedClaim: { boxSerial: number } | undefined;
+    boxHunter.onMessage("box-result", (result) => { repeatedClaim = result; });
+    boxHunter.send("open-box", { boxId: "51" });
+    await waitFor(() => Boolean(repeatedClaim));
+    expect(repeatedClaim).toEqual(boxResult.gameResult.result);
     expect((await read(hostToken, mysteryPath)).gameProgress).toBe(1);
     await command("finish", undefined, mysteryPath);
     expect((await read(hostToken, mysteryPath + "/results")).find((row: { id: string }) => row.id === studentRows[0].id).result.surprise)
@@ -295,7 +319,10 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     const { room: firstRunner } = await connect(firstToken, sprint.id);
     const { room: secondRunner } = await connect(secondToken, sprint.id);
     const { room: earlyRunner } = await connect(studentTokens[2], sprint.id);
+    const { room: timedOutRunner } = await connect(studentTokens[4], sprint.id);
     await command("open", undefined, sprintPath);
+    const running = await read(hostToken, sprintPath);
+    expect(Date.parse(running.deadline) - Date.parse(running.gameSignalAt)).toBe(15000);
     await waitFor(() => earlyRunner.state?.phase === "answering");
     earlyRunner.send("step", { questionIndex: -1, dx: 1, dy: 0 });
     await waitFor(async () => (await sql`SELECT result FROM classroom.live_activity_game_results WHERE activity_id=${sprint.id}`)
@@ -308,24 +335,55 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     expect(await sql`SELECT 1 FROM classroom.live_activity_game_results WHERE activity_id=${sprint.id} AND student_id=${studentRows[3].id}`).toHaveLength(0);
     await waitFor(() => firstRunner.state?.gameMode === "race" && firstRunner.state?.signalAt
       && Date.parse(firstRunner.state.signalAt) <= Date.now());
-    const runToFinish = async (room: Room<any>, studentId: string) => {
+    const runToFinish = async (room: Room<any>, studentId: string, activityId = sprint.id) => {
       for (let index = 0; index < 45; index++) {
         if ((room.state.players.get(room.sessionId)?.x ?? 0) >= activityRaceFinishX) break;
         room.send("step", { questionIndex: -1, dx: 1, dy: 0 });
         await Bun.sleep(85);
       }
       await waitFor(async () => (await sql`SELECT result FROM classroom.live_activity_game_results
-        WHERE activity_id=${sprint.id} AND student_id=${studentId}`).some((row) => Number.isFinite(row.result.finishMs)));
+        WHERE activity_id=${activityId} AND student_id=${studentId}`).some((row) => Number.isFinite(row.result.finishMs)));
     };
     await runToFinish(firstRunner, studentRows[0].id);
-    await Bun.sleep(250);
     await runToFinish(secondRunner, studentRows[1].id);
     expect(await read(studentTokens[2], sprintPath)).toMatchObject({ gameResult: { result: { falseStart: true } } });
-    await sql`UPDATE classroom.live_activities SET deadline=clock_timestamp()-INTERVAL '1 second' WHERE id=${sprint.id}`;
+    // Wait close to the line, then attempt to cross only after the server deadline.
+    const sendStep = () => timedOutRunner.send("step", { questionIndex: -1, dx: 1, dy: 0 });
+    while (timedOutRunner.state.players.get(timedOutRunner.sessionId).x < activityRaceFinishX - 10) {
+      sendStep();
+      await Bun.sleep(85);
+      if (Date.now() >= Date.parse(running.deadline)) throw new Error("Timed out reaching the finish area");
+    }
+    await Bun.sleep(Math.max(0, Date.parse(running.deadline) - Date.now() + 100));
+    for (let i = 0; i < 6; i++) { sendStep(); await Bun.sleep(85); }
     const sprintResult = await read(firstToken, sprintPath);
-    expect(sprintResult).toMatchObject({ phase: "finished", raceSelection: "last", gameMode: "race", gameOutcome: { selectedStudentId: studentRows[1].id } });
+    expect(sprintResult).toMatchObject({ phase: "finished", raceSelection: "last", gameMode: "race", raceStatus: "finished",
+      gameOutcome: { selectedStudentId: studentRows[1].id, selectedDisplayName: studentRows[1].display_name } });
+    expect(await read(secondToken, sprintPath)).toMatchObject({ raceStatus: "won" });
+    expect(await read(studentTokens[2], sprintPath)).toMatchObject({ raceStatus: "false-start" });
+    expect(await read(studentTokens[3], sprintPath)).toMatchObject({ raceStatus: "spectator" });
+    expect(await read(studentTokens[4], sprintPath)).toMatchObject({ raceStatus: "did-not-finish", gameResult: null });
+    expect(await read(firstToken, sprintPath)).toMatchObject({ raceStatus: "finished", gameOutcome: sprintResult.gameOutcome });
     const rankings = await read(hostToken, sprintPath + "/results");
     expect(rankings.find((row: { id: string }) => row.id === studentRows[1].id).selected).toBe(true);
+
+    const firstRace = await read(hostToken, createPath, "POST", { kind: "reaction-sprint", title: "First finisher", selection: "first" });
+    const firstRacePath = "/live-activities/" + firstRace.id;
+    const { room: fastest } = await connect(firstToken, firstRace.id);
+    const { room: slower } = await connect(secondToken, firstRace.id);
+    await command("open", undefined, firstRacePath);
+    await waitFor(() => fastest.state?.signalAt && Date.parse(fastest.state.signalAt) <= Date.now());
+    await runToFinish(fastest, studentRows[0].id, firstRace.id);
+    await runToFinish(slower, studentRows[1].id, firstRace.id);
+    await sql`UPDATE classroom.live_activities SET deadline=clock_timestamp()-INTERVAL '1 second' WHERE id=${firstRace.id}`;
+    expect(await read(firstToken, firstRacePath)).toMatchObject({ phase: "finished", raceStatus: "won" });
+    expect(await read(secondToken, firstRacePath)).toMatchObject({ raceStatus: "finished" });
+
+    const emptyRace = await read(hostToken, createPath, "POST", { kind: "reaction-sprint", title: "No finishers" });
+    const emptyRacePath = "/live-activities/" + emptyRace.id;
+    await command("open", undefined, emptyRacePath);
+    await sql`UPDATE classroom.live_activities SET deadline=clock_timestamp()-INTERVAL '1 second' WHERE id=${emptyRace.id}`;
+    expect(await read(hostToken, emptyRacePath)).toMatchObject({ phase: "finished", gameOutcome: { selectedStudentId: null } });
 
     await deleteSession(firstToken);
     expect((await request(firstToken, discussionPath)).status).toBe(401);

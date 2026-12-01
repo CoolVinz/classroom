@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import type { ActivityKind, PollMode } from "../../src/live-activity-content";
+import { avatarRaceSeconds, type ActivityKind, type PollMode } from "../../src/live-activity-content";
 import { api } from "./api";
 import "./live-activity.css";
 
@@ -143,7 +143,7 @@ export function TeacherLiveActivities({ classroomId }: { classroomId: string }) 
           <small>นักเรียนแต่ละคนเปิดได้หนึ่งกล่อง ข้อความสุ่มซ้ำได้</small></label>}
         {kind === "reaction-sprint" && <label>เลือกผู้ชนะ<select value={selection} onChange={(event) => setSelection(event.target.value as "first" | "last")}>
           <option value="last">คนสุดท้ายที่เข้าเส้นชัย</option><option value="first">คนแรกที่เข้าเส้นชัย</option>
-        </select><small>นักเรียนบังคับตัวละครจากเส้นเริ่มไปยังเส้นชัย · ขยับก่อนสัญญาณจะถูกตัดสิทธิ์ · รอบละ 60 วินาที</small></label>}
+        </select><small>นักเรียนบังคับตัวละครจากเส้นเริ่มไปยังเส้นชัย · ขยับก่อนสัญญาณจะถูกตัดสิทธิ์ · มีเวลา {avatarRaceSeconds} วินาทีหลังสัญญาณ</small></label>}
         <label>เชื่อมกับบทเรียน<select value={lessonId} onChange={(event) => setLessonId(event.target.value)}>
           <option value="">ไม่เชื่อมบทเรียน</option>{data.lessons.map((lesson) => <option key={lesson.id} value={lesson.id}>{lesson.title}</option>)}
         </select></label>

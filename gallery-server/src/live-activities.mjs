@@ -50,7 +50,6 @@ export function liveActivityRoom(pool) {
     members = new Map();
     choiceCount = 0;
     revision = -1;
-    boxesReady = false;
     boxesLoading = null;
     gameSettings = null;
 
@@ -187,17 +186,15 @@ export function liveActivityRoom(pool) {
           }
         }
       }
-      if (activity.gameKind === "mystery-box" && activity.phase === "discussion") void this.ensureBoxes(pool);
     }
 
     async ensureBoxes(db) {
-      if (this.boxesReady) return;
+      if (this.state.boxesReady) return;
       if (!this.boxesLoading) this.boxesLoading = (async () => {
         const { rows: [result] } = await db.query(`SELECT COALESCE(MAX((result->>'boxSerial')::integer),0)::integer AS serial
           FROM classroom.live_activity_game_results WHERE activity_id=$1`, [this.activityId]);
         this.boxSerial = result.serial;
         for (let index = 0; index < 50; index++) this.spawnBox();
-        this.boxesReady = true;
         this.state.boxesReady = true;
       })().finally(() => { this.boxesLoading = null; });
       await this.boxesLoading;
@@ -274,7 +271,7 @@ export function liveActivityRoom(pool) {
 
     async recordReaction(client) {
       const member = this.members.get(client.sessionId);
-      if (!member?.studentId || this.state.gameKind !== "reaction-sprint" || this.state.phase !== "answering") return;
+      if (!member?.studentId || this.state.gameKind !== "reaction-sprint" || this.state.gameMode === "race" || this.state.phase !== "answering") return;
       if (!member.raceEligible) { client.send("reaction-result", { unavailable: true }); return; }
       const now = performance.now();
       if (now - (member.lastReactionAttempt ?? -Infinity) < 180) return;
@@ -292,7 +289,8 @@ export function liveActivityRoom(pool) {
           FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id AND c.archived_at IS NULL
           JOIN classroom.students s ON s.classroom_id=l.classroom_id AND s.id=$2
           JOIN classroom.student_sessions ss ON ss.account_id=s.account_id AND ss.token_hash=$3
-          WHERE l.id=$1 AND l.kind='reaction-sprint' AND l.phase='answering' AND l.deadline > clock_timestamp()
+          WHERE l.id=$1 AND l.kind='reaction-sprint' AND l.game_settings->>'mode' IS DISTINCT FROM 'race'
+            AND l.phase='answering' AND l.deadline > clock_timestamp()
             AND s.archived_at IS NULL AND ss.expires_at > clock_timestamp()
           ON CONFLICT (activity_id,student_id) DO NOTHING RETURNING result, received_at AS "receivedAt"`,
         [this.activityId, member.studentId, member.sessionHash]);
@@ -318,7 +316,6 @@ export function liveActivityRoom(pool) {
           return;
         }
         this.applyStage(activity);
-        this.gameSettings = activity.gameSettings;
         const hashes = [...this.members.values()].map((member) => member.sessionHash);
         const { rows } = await pool.query(accessQuery, [activity.classroomId, hashes]);
         const authorized = new Map(rows.map((row) => [row.sessionHash, row]));
@@ -327,6 +324,7 @@ export function liveActivityRoom(pool) {
           const current = authorized.get(member?.sessionHash);
           if (!member || (hashes.includes(member.sessionHash) && current?.studentId !== member.studentId)) client.leave(4403);
         }
+        if (activity.gameKind === "mystery-box" && activity.phase === "discussion") await this.ensureBoxes(pool);
       } finally {
         this.refreshing = false;
       }

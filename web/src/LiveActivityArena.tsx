@@ -152,7 +152,7 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
     if (gameKind !== "mystery-box" || gamePhase !== "discussion" || boxesReady) return;
     const timer = setTimeout(() => setBoxWaitExpired(true), 5000);
     return () => clearTimeout(timer);
-  }, [gameKind, gamePhase, boxesReady, id]);
+  }, [gameKind, gamePhase, boxesReady, id, retry]);
 
   useEffect(() => {
     if (gameKind !== "reaction-sprint") return;
@@ -186,7 +186,8 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
 
   function react() {
     const room = connection.current;
-    if (!reactionAttempted.current && !teacher && raceEligible && room?.connection.isOpen && room.state.gameKind === "reaction-sprint" && room.state.phase === "answering") {
+    if (!reactionAttempted.current && !teacher && raceEligible && room?.connection.isOpen && room.state.gameKind === "reaction-sprint"
+      && room.state.gameMode !== "race" && room.state.phase === "answering") {
       reactionAttempted.current = true;
       setReactionSaved(true);
       setGameNotice("กำลังบันทึกผล…");
@@ -235,24 +236,25 @@ export function LiveActivityArena({ id, path, questionIndex, answering, teacher,
         onPointerUp={resetStick} onPointerCancel={resetStick} onLostPointerCapture={resetStick}>
         <i style={{ transform: `translate(${thumb.x * 22}px,${thumb.y * 22}px)` }}/></div>}
     </div>
-    {gameKind === "mystery-box" && !teacher && <div className="live-game-action">
+    {gameKind === "mystery-box" && gamePhase === "discussion" && !teacher && <div className="live-game-action">
       {gameResult ? <p role="status">🎉 {gameResult.result.surprise}</p>
         : nearestBox ? <button className="button button-primary" disabled={!ownId} onClick={() => openBox(nearestBox.id)}>เปิดกล่องเซอร์ไพรส์</button>
-          : !boxesReady ? <p className="muted" role="status">{boxWaitExpired ? "ยังไม่ได้รับตำแหน่งกล่องจากบริการกิจกรรม · ลองโหลดหน้านี้ใหม่" : "กำลังโหลดตำแหน่งกล่อง…"}</p>
-            : <p className="muted">เดินเข้าไปใกล้กล่องเพื่อเปิด · เปิดได้คนละหนึ่งกล่อง</p>}
+          : boxesReady && <p className="muted">เดินเข้าไปใกล้กล่องเพื่อเปิด · เปิดได้คนละหนึ่งกล่อง</p>}
       {gameNotice && !gameResult && <p role="status">{gameNotice}</p>}
     </div>}
-    {gameKind === "mystery-box" && teacher && gamePhase === "discussion" && !boxesReady
-      && <p className="notice" role="status">{boxWaitExpired ? "บริการกิจกรรมยังไม่ส่งตำแหน่งกล่อง · ตรวจสอบว่า Gallery ใช้ live-activity-v4 แล้ว" : "กำลังโหลดกล่องจากบริการกิจกรรม…"}</p>}
+    {gameKind === "mystery-box" && gamePhase === "discussion" && !boxesReady && <p className="notice" role="status">
+      {boxWaitExpired ? <>ยังโหลดกล่องไม่ได้ <button type="button" className="text-button" onClick={() => setRetry((value) => value + 1)}>ลองเชื่อมต่ออีกครั้ง</button></>
+        : "กำลังโหลดกล่องจากบริการกิจกรรม…"}
+    </p>}
     {activeRace && <div className="live-game-action live-race-action" aria-live="polite">
       {gamePhase === "lobby" && <p>รอครูเริ่ม · เดินจากเส้นเริ่มไปยังเส้นชัย</p>}
       {raceLive && <>
-        <strong className="live-sprint-signal">{untilGo !== null && untilGo > 0 ? `เตรียมตัว · ${Math.ceil(untilGo / 1000)}` : "ไป! วิ่งไปที่เส้นชัย"}</strong>
+        <strong className="live-sprint-signal">{untilGo !== null && untilGo > 0 ? `เตรียมตัว · ${Math.ceil(untilGo / 1000)}`
+          : raceTimeLeft === 0 ? "หมดเวลา · กำลังโหลดผล" : "ไป! วิ่งไปที่เส้นชัย"}</strong>
         {untilGo !== null && untilGo <= 0 && raceTimeLeft !== null && <small>เหลือ {raceTimeLeft} วินาที</small>}
         {!teacher && !raceEligible && <small>เข้ามาหลังเริ่มการแข่งขัน · ดูได้แต่ลงแข่งรอบนี้ไม่ทัน</small>}
         {!teacher && raceEligible && gameResult?.result.falseStart && <p role="status">ออกตัวก่อนสัญญาณ รอบนี้ไม่มีสิทธิ์ลุ้น</p>}
         {!teacher && raceEligible && typeof gameResult?.result.finishMs === "number" && <p role="status">เข้าเส้นชัยแล้ว · {gameResult.result.finishMs} มิลลิวินาที</p>}
-        {teacher && <small>นักเรียนบังคับตัวละครด้วย WASD, ปุ่มลูกศร หรือจอยสติ๊ก · รอบนี้จบใน 60 วินาที</small>}
         {gameNotice && !gameResult && <p role="status">{gameNotice}</p>}
       </>}
     </div>}
