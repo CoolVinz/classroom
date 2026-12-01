@@ -318,12 +318,14 @@ export async function validateUpload(file: File, kind: UploadKind) {
     try {
       const { images } = inspectGLTF(await file.arrayBuffer(), extension === "glb");
       let pixels = 0;
-      for (const image of images) {
-        const metadata = await sharp(image, { limitInputPixels: 16_000_000, failOn: "error" }).metadata();
-        if (!metadata.width || !metadata.height || !["png", "jpeg"].includes(metadata.format ?? "")) throw new Error("ภาพในโมเดลต้องเป็น PNG หรือ JPEG");
+      for (const { bytes, format } of images) {
+        const decoder = sharp(bytes, { limitInputPixels: 16_000_000, failOn: "error" });
+        const metadata = await decoder.metadata();
+        if (!metadata.width || !metadata.height || metadata.format !== format) throw new Error("อ่านภาพในโมเดลไม่ได้");
+        if (format === "webp" && (metadata.pages ?? 1) > 1) throw new Error("ไม่รองรับภาพ WebP แบบเคลื่อนไหวในโมเดล");
         pixels += metadata.width * metadata.height;
         if (pixels > 16_000_000) throw new Error("ภาพในโมเดลรวมกันต้องไม่เกิน 16 ล้านพิกเซล");
-        await sharp(image, { limitInputPixels: 16_000_000, failOn: "error" }).raw().toBuffer();
+        await decoder.raw().toBuffer();
       }
     } catch (error) { throw new HttpError(422, error instanceof Error ? error.message : "ไฟล์ glTF ไม่ถูกต้อง"); }
   }

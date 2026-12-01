@@ -1,8 +1,25 @@
-const supported = new Set(["KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_clearcoat", "KHR_materials_ior", "KHR_materials_specular", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_sheen", "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_emissive_strength", "KHR_mesh_quantization"]);
+const webpExtension = "EXT_texture_webp";
+const supported = new Set(["KHR_materials_unlit", "KHR_texture_transform", "KHR_materials_clearcoat", "KHR_materials_ior", "KHR_materials_specular", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_sheen", "KHR_materials_iridescence", "KHR_materials_anisotropy", "KHR_materials_emissive_strength", "KHR_mesh_quantization", webpExtension]);
 const fail = () => { throw new Error("ไฟล์ glTF ไม่ถูกต้อง ต้องใช้ glTF 2.0 ที่ฝังข้อมูลทั้งหมดในไฟล์เดียว"); };
-export function embeddedBytes(uri: unknown): Uint8Array {
-  if (typeof uri !== "string" || !/^data:(application\/(octet-stream|gltf-buffer)|image\/(png|jpeg));base64,[A-Za-z0-9+/]*={0,2}$/.test(uri)) return fail();
-  try { return Uint8Array.from(atob(uri.slice(uri.indexOf(",") + 1)), (ch) => ch.charCodeAt(0)); } catch { return fail(); }
+function embeddedData(uri: unknown) {
+  const match = typeof uri === "string" && /^data:(application\/(?:octet-stream|gltf-buffer)|image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]*={0,2})$/.exec(uri);
+  if (!match) return fail();
+  try { return { mimeType: match[1], bytes: Uint8Array.from(atob(match[2]!), (ch) => ch.charCodeAt(0)) }; }
+  catch { return fail(); }
+}
+
+function imageFormat(bytes: Uint8Array) {
+  if (bytes[0] === 137 && bytes[1] === 80 && bytes[2] === 78 && bytes[3] === 71) return "png";
+  if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return "jpeg";
+  if (bytes.length >= 20) {
+    const fourCC = (offset: number) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
+    if (fourCC(0) === "RIFF" && fourCC(8) === "WEBP") {
+      // VP8X carries the animation flag even for a single-frame animation.
+      if (fourCC(12) === "VP8X" && ((bytes[20] ?? 0) & 0x02)) throw new Error("ไม่รองรับภาพ WebP แบบเคลื่อนไหวในโมเดล");
+      return "webp";
+    }
+  }
+  throw new Error("ภาพในโมเดลต้องเป็น PNG, JPEG หรือ WebP");
 }
 export function inspectGLTF(bytes: ArrayBuffer, binary: boolean) {
   let json: any, bin: Uint8Array | undefined;
@@ -36,7 +53,7 @@ export function inspectGLTF(bytes: ArrayBuffer, binary: boolean) {
   };
   scan(json);
   const buffers: Uint8Array[] = (json.buffers ?? []).map((buffer: any, index: number) => {
-    const data = buffer.uri !== undefined ? embeddedBytes(buffer.uri) : index === 0 ? bin : undefined;
+    const data = buffer.uri !== undefined ? embeddedData(buffer.uri).bytes : index === 0 ? bin : undefined;
     if (!data || !Number.isSafeInteger(buffer.byteLength) || buffer.byteLength < 0 || buffer.byteLength > data.byteLength) return fail();
     return data.subarray(0, buffer.byteLength);
   });
@@ -73,12 +90,26 @@ export function inspectGLTF(bytes: ArrayBuffer, binary: boolean) {
     visiting.delete(index); visited.add(index);
   };
   for (const scene of json.scenes ?? []) for (const index of scene.nodes ?? []) visitNode(index, 0);
-  const images: Uint8Array[] = (json.images ?? []).map((image: any) => {
-    if (image.mimeType && image.mimeType !== "image/png" && image.mimeType !== "image/jpeg") return fail();
-    const data = image.uri !== undefined ? embeddedBytes(image.uri) : views[image.bufferView];
-    if (!data || !(data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 || data[0] === 255 && data[1] === 216 && data[2] === 255)) return fail();
-    return data;
+  const images: { bytes: Uint8Array; format: "png" | "jpeg" | "webp" }[] = (json.images ?? []).map((image: any) => {
+    if ((image.uri !== undefined) === (image.bufferView !== undefined)) return fail();
+    const embedded = image.uri !== undefined ? embeddedData(image.uri) : undefined;
+    const bytes = embedded?.bytes ?? (Number.isInteger(image.bufferView) ? views[image.bufferView] : undefined);
+    if (!bytes) return fail();
+    const format = imageFormat(bytes), mimeType = "image/" + format;
+    if ((embedded && embedded.mimeType !== mimeType) || (image.mimeType !== undefined && image.mimeType !== mimeType)) {
+      throw new Error("ชนิดภาพที่ระบุในโมเดลไม่ตรงกับไฟล์ภาพ");
+    }
+    if (!embedded && format === "webp" && image.mimeType !== mimeType) return fail();
+    return { bytes, format };
   });
+  for (const texture of json.textures ?? []) {
+    const source = texture.source;
+    if (source !== undefined && (!Number.isInteger(source) || !images[source])) return fail();
+    const webp = texture.extensions?.[webpExtension];
+    if (webp !== undefined && (!Number.isInteger(webp?.source) || images[webp.source]?.format !== "webp")) {
+      throw new Error("ส่วนขยาย EXT_texture_webp ต้องอ้างถึงภาพ WebP ที่ฝังในโมเดล");
+    }
+  }
   if (!Array.isArray(json.scenes) || !json.scenes.length || !json.scenes[json.scene ?? 0] || !Array.isArray(json.meshes) || !json.meshes.length) return fail();
   return { json, images };
 }

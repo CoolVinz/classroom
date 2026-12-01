@@ -1,6 +1,6 @@
 import { syntheticTeachableArchive } from "./test-fixtures/teachable-image";
 import { teachableImageMediaType } from "./teachable-image";
-import { syntheticGLB } from "./test-fixtures/gltf";
+import { syntheticWebPModel } from "./test-fixtures/gltf";
 import { describe, expect, spyOn, test } from "bun:test";
 import { JWT, OAuth2Client } from "google-auth-library";
 import { createHash, randomUUID } from "node:crypto";
@@ -1404,11 +1404,35 @@ describe("student submission API", () => {
       expect((await app.handle(new Request(`http://localhost/api/student/files/${uploadedModel.id}/material`, { headers: { cookie: peerSessionCookie } }))).status).toBe(404);
       expect((await app.handle(new Request(`http://localhost/api/files/${uploadedModel.id}/material`, { headers: teacherHeaders }))).status).toBe(200);
 
-      const glbBytes = syntheticGLB();
-      const glbForm = new FormData(); glbForm.set("file", new File([glbBytes], "synthetic.glb"));
-      const glbUpload = await app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${assignmentA}/files`, { method: "POST", headers: studentHeaders, body: glbForm }));
+      const webpTexture = await sharp({ create: { width: 4, height: 4, channels: 3, background: "#1ca27d" } }).webp().toBuffer();
+      const glbBytes = syntheticWebPModel(webpTexture, true);
+      const gltfBytes = syntheticWebPModel(webpTexture, false);
+      const studentModelUpload = (file: File) => {
+        const body = new FormData(); body.set("file", file);
+        return app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${assignmentA}/files`, { method: "POST", headers: studentHeaders, body }));
+      };
+      const glbUpload = await studentModelUpload(new File([glbBytes], "synthetic.glb"));
       expect(glbUpload.status).toBe(200);
       const glbFile = await glbUpload.json() as { id: string };
+      const gltfUpload = await studentModelUpload(new File([gltfBytes], "synthetic.gltf"));
+      expect(gltfUpload.status).toBe(200);
+      const gltfFile = await gltfUpload.json() as { id: string; mediaType: string };
+      expect(gltfFile.mediaType).toBe("model/gltf+json");
+      const modelPath = (id: string) => `http://localhost/api/files/${id}`;
+      const studentModel = await app.handle(new Request(modelPath(gltfFile.id) + "/content", { headers: teacherHeaders }));
+      expect(new Uint8Array(await studentModel.arrayBuffer())).toEqual(new Uint8Array(gltfBytes));
+      expect((await app.handle(new Request(modelPath(gltfFile.id), { method: "DELETE", headers: teacherHeaders }))).status).toBe(200);
+      for (const [extension, bytes] of [["glb", glbBytes], ["gltf", gltfBytes]] as const) {
+        const body = new FormData();
+        body.set("file", new File([bytes], "teacher-texture." + extension));
+        body.set("assignmentId", assignmentA); body.set("studentId", studentA); body.set("kind", "model");
+        const result = await app.handle(new Request(`http://localhost/api/classrooms/${roomA}/files`, { method: "POST", headers: teacherHeaders, body }));
+        expect(result.status).toBe(200);
+        const { id } = await result.json() as { id: string };
+        const stored = await app.handle(new Request(modelPath(id) + "/content", { headers: teacherHeaders }));
+        expect(new Uint8Array(await stored.arrayBuffer())).toEqual(new Uint8Array(bytes));
+        expect((await app.handle(new Request(modelPath(id), { method: "DELETE", headers: teacherHeaders }))).status).toBe(200);
+      }
       await sql`INSERT INTO classroom.gallery_worlds(classroom_id,enabled) VALUES(${roomA},true) ON CONFLICT(classroom_id) DO UPDATE SET enabled=true`;
       const voteFileIds = Array.from({ length: 11 }, () => randomUUID());
       const earlierAssignmentId = randomUUID(), earlierAssignmentModelId = randomUUID();
