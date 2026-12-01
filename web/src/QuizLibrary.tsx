@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { api } from "./api";
+import { learningDate, quizRoundStatus, useLearningTarget } from "./LearningList";
 import { exportQuizForAI, parseQuizImportText, quizAITemplate } from "../../src/quiz-import";
 import "./quiz.css";
 
@@ -9,7 +10,7 @@ type Content = { description: string; questions: Question[] };
 type Quiz = { id: string; title: string; content: Content; revision: number; publishedTitle: string | null; publishedAt: string | null };
 type QuizRow = { id: string; title: string; draftRevision: number; publishedTitle: string | null; publishedAt: string | null; updatedAt: string; roundCount: number; attemptCount: number };
 type Classroom = { id: string; name: string; studentCount: number };
-type Round = { id: string; quizId: string; title: string; status: "awaiting_open" | "open" | "closed"; durationMinutes: number | null; openedAt?: string | null; closedAt?: string | null; solutionsReleasedAt?: string | null; startedCount: number; finishedCount: number };
+type Round = { id: string; quizId: string; title: string; status: keyof typeof quizRoundStatus; createdAt?: string; durationMinutes: number | null; openedAt?: string | null; closedAt?: string | null; solutionsReleasedAt?: string | null; startedCount: number; finishedCount: number };
 type Result = { round: Round & { content: Content }; attempts: { id: string | null; studentId: string; studentNumber: number | null; displayName: string; answers: Record<string, string | null> | null; startedAt: string | null; expiresAt: string | null; finishedAt: string | null; finishReason: string | null; score: string | null }[] };
 
 const uuid = () => crypto.randomUUID();
@@ -17,11 +18,14 @@ const newChoice = (text = "") => ({ id: uuid(), text, imageId: null });
 const newQuestion = (): Question => ({ id: uuid(), type: "multiple-choice", prompt: "", imageId: null, points: 1,
   choices: [newChoice(), newChoice(), newChoice(), newChoice()], correctChoiceId: null, explanation: "" });
 
-export function QuizLibrary({ classrooms, onError, onDirtyChange }: { classrooms: Classroom[]; onError: (message: string) => void; onDirtyChange: (dirty: boolean) => void }) {
+export function QuizLibrary({ classrooms, initialId, initialClassroomId, initialRoundId, onError, onDirtyChange }: {
+  classrooms: Classroom[]; initialId?: string; initialClassroomId?: string; initialRoundId?: string; onError: (message: string) => void; onDirtyChange: (dirty: boolean) => void;
+}) {
   const [list, setList] = useState<QuizRow[]>([]); const [quiz, setQuiz] = useState<Quiz | null>(null);
   const [showTrash, setShowTrash] = useState(false);
   const [title, setTitle] = useState(""); const [content, setContent] = useState<Content>({ description: "", questions: [] });
-  const [classroomId, setClassroomId] = useState(""); const [rounds, setRounds] = useState<Round[]>([]);
+  const [classroomId, setClassroomId] = useState(initialClassroomId ?? "");
+  const [roundList, setRoundList] = useState<{ classroomId: string; items: Round[] } | null>(null);
   const [duration, setDuration] = useState(""); const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false); const [preview, setPreview] = useState(false);
   const [aiTopic, setAiTopic] = useState(""); const [importOpen, setImportOpen] = useState(false);
@@ -29,6 +33,8 @@ export function QuizLibrary({ classrooms, onError, onDirtyChange }: { classrooms
   const [importError, setImportError] = useState(""); const [copyFallback, setCopyFallback] = useState(""); const [aiNotice, setAiNotice] = useState("");
   const dirty = Boolean(quiz && (quiz.title !== title || JSON.stringify(quiz.content) !== JSON.stringify(content)));
   const selectedClass = classrooms.find((item) => item.id === classroomId);
+  const rounds = roundList?.classroomId === classroomId ? roundList.items.filter((round) => round.quizId === quiz?.id) : [];
+  useLearningTarget(initialRoundId, rounds.some((round) => round.id === initialRoundId));
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => {
     if (!dirty || busy) return;
@@ -38,15 +44,31 @@ export function QuizLibrary({ classrooms, onError, onDirtyChange }: { classrooms
 
   const loadList = useCallback(async (trashed = false) => setList(await api<QuizRow[]>(`/quizzes${trashed ? "?trashed=true" : ""}`)), []);
   useEffect(() => { void loadList(showTrash).catch((error) => onError(error instanceof Error ? error.message : "โหลดแบบทดสอบไม่สำเร็จ")); }, [loadList, onError, showTrash]);
-  const loadRounds = useCallback(async () => {
-    if (!classroomId) { setRounds([]); return; }
-    setRounds(await api<Round[]>(`/classrooms/${classroomId}/quizzes`));
+  const loadRounds = useCallback(async (signal?: AbortSignal) => {
+    if (!classroomId) return;
+    const items = await api<Round[]>(`/classrooms/${classroomId}/quizzes`, { signal });
+    if (!signal?.aborted) setRoundList({ classroomId, items });
   }, [classroomId]);
-  useEffect(() => { void loadRounds().catch((error) => onError(error instanceof Error ? error.message : "โหลดรอบแบบทดสอบไม่สำเร็จ")); }, [loadRounds, onError]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRounds(controller.signal).catch((error) => {
+      if (!controller.signal.aborted) onError(error instanceof Error ? error.message : "โหลดรอบแบบทดสอบไม่สำเร็จ");
+    });
+    return () => controller.abort();
+  }, [loadRounds, onError]);
+  useEffect(() => {
+    if (!initialId) return;
+    const controller = new AbortController();
+    void open(initialId, controller.signal);
+    return () => controller.abort();
+  }, [initialId]);
 
-  async function open(id: string) {
-    try { const next = await api<Quiz>(`/quizzes/${id}`); setQuiz(next); setTitle(next.title); setContent(next.content); setPreview(false); setResult(null); }
-    catch (error) { onError(error instanceof Error ? error.message : "เปิดแบบทดสอบไม่สำเร็จ"); }
+  async function open(id: string, signal?: AbortSignal) {
+    try {
+      const next = await api<Quiz>(`/quizzes/${id}`, { signal });
+      if (!signal?.aborted) { setQuiz(next); setTitle(next.title); setContent(next.content); setPreview(false); setResult(null); }
+    }
+    catch (error) { if (!signal?.aborted) onError(error instanceof Error ? error.message : "เปิดแบบทดสอบไม่สำเร็จ"); }
   }
   async function create(event: FormEvent) {
     event.preventDefault(); setBusy(true);
@@ -197,10 +219,10 @@ export function QuizLibrary({ classrooms, onError, onDirtyChange }: { classrooms
     </article>)}
     {preview && <section className="panel quiz-preview"><h2>ตัวอย่างสำหรับนักเรียน</h2><p>{content.description}</p>{content.questions.map((question, index) => <div key={question.id}><strong>{index + 1}. {question.prompt} ({question.points} คะแนน)</strong>{question.imageId && <img src={`/api/quizzes/${quiz.id}/images/${question.imageId}/content`} alt=""/>}{question.choices.map((choice) => <p key={choice.id}>○ {choice.text}{choice.imageId && <img src={`/api/quizzes/${quiz.id}/images/${choice.imageId}/content`} alt=""/>}</p>)}</div>)}</section>}
 
-    <section className="panel quiz-round-management"><h2>สร้างรอบในห้องเรียน</h2><form className="quiz-assign-form" onSubmit={(event) => void assign(event)}><label>ห้องเรียน<select value={classroomId} onChange={(event) => setClassroomId(event.target.value)} required><option value="">เลือกห้องเรียน</option>{classrooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label><label>เวลาทำ (นาที)<input type="number" min={1} max={240} value={duration} onChange={(event) => setDuration(event.target.value)} placeholder="ไม่จำกัดเวลา"/></label><button className="button button-primary" disabled={busy || !quiz.publishedAt || !classroomId}>สร้างรอบจากฉบับเผยแพร่</button></form><p className="muted">รอบจะคัดลอกคำถามและเฉลยฉบับที่เผยแพร่ไว้ การแก้คลังภายหลังไม่เปลี่ยนรอบนี้</p>
-      {selectedClass && <><h3>รอบของ {selectedClass.name}</h3>{rounds.length ? <div className="quiz-round-list">{rounds.map((round) => <article key={round.id}><div><strong>{round.title}</strong><small>{round.status === "awaiting_open" ? "รอเปิด" : round.status === "open" ? "กำลังทำ" : "ปิดแล้ว"} · เริ่มแล้ว {round.startedCount} · ส่งแล้ว {round.finishedCount}{round.durationMinutes ? ` · ${round.durationMinutes} นาที` : " · ไม่จำกัดเวลา"}</small></div><div className="quiz-round-actions">{round.status === "awaiting_open" && <button className="button button-primary" onClick={() => void roundAction(round, "open")}>เปิดรอบ</button>}{round.status === "open" && <button className="button button-danger" onClick={() => void roundAction(round, "close")}>ปิดรอบ</button>}{round.status === "closed" && !round.solutionsReleasedAt && <button className="button button-quiet" onClick={() => void roundAction(round, "release-solutions")}>เผยแพร่เฉลย</button>}<button className="button button-quiet" onClick={() => void viewResults(round.id)}>ผลรายคน</button></div></article>)}</div> : <p className="muted">ยังไม่มีรอบในห้องนี้</p>}</>}
+    <section className="panel quiz-round-management"><h2>สร้างรอบในห้องเรียน</h2><form className="quiz-assign-form" onSubmit={(event) => void assign(event)}><label>ห้องเรียน<select value={classroomId} onChange={(event) => { setClassroomId(event.target.value); setResult(null); }} required><option value="">เลือกห้องเรียน</option>{classrooms.map((room) => <option key={room.id} value={room.id}>{room.name}</option>)}</select></label><label>เวลาทำ (นาที)<input type="number" min={1} max={240} value={duration} onChange={(event) => setDuration(event.target.value)} placeholder="ไม่จำกัดเวลา"/></label><button className="button button-primary" disabled={busy || !quiz.publishedAt || !classroomId}>สร้างรอบจากฉบับเผยแพร่</button></form><p className="muted">รอบจะคัดลอกคำถามและเฉลยฉบับที่เผยแพร่ไว้ การแก้คลังภายหลังไม่เปลี่ยนรอบนี้</p>
+      {selectedClass && <><h3>รอบของ {selectedClass.name}</h3>{rounds.length ? <div className="quiz-round-list">{rounds.map((round) => <article key={round.id} className={round.id === initialRoundId ? "class-learning-target" : undefined} id={round.id === initialRoundId ? "learning-target-" + round.id : undefined} tabIndex={round.id === initialRoundId ? -1 : undefined}><div><strong>{round.title}</strong><small>{quizRoundStatus[round.status]} · {learningDate(round.createdAt)} · เริ่มแล้ว {round.startedCount} · ส่งแล้ว {round.finishedCount}{round.durationMinutes ? ` · ${round.durationMinutes} นาที` : " · ไม่จำกัดเวลา"}</small></div><div className="quiz-round-actions">{round.status === "awaiting_open" && <button className="button button-primary" onClick={() => void roundAction(round, "open")}>เปิดรอบ</button>}{round.status === "open" && <button className="button button-danger" onClick={() => void roundAction(round, "close")}>ปิดรอบ</button>}{round.status === "closed" && !round.solutionsReleasedAt && <button className="button button-quiet" onClick={() => void roundAction(round, "release-solutions")}>เผยแพร่เฉลย</button>}<button className="button button-quiet" onClick={() => void viewResults(round.id)}>ผลรายคน</button></div></article>)}</div> : <p className="muted">ยังไม่มีรอบในห้องนี้</p>}</>}
     </section>
-    {result && <section className="panel quiz-results">
+    {result && rounds.some((round) => round.id === result.round.id) && <section className="panel quiz-results">
       <header><div><h2>ผลแบบทดสอบ · {result.round.title}</h2><p className="muted">คำตอบของนักเรียนแสดงเฉพาะครู</p></div><button className="text-button" onClick={() => setResult(null)}>ปิด</button></header>
       <div className="table-scroll"><table className="data-table"><thead><tr><th>เลขที่</th><th>นักเรียน</th><th>สถานะ</th><th>คะแนน</th><th>เริ่ม</th><th>ส่ง</th><th>คำตอบ</th></tr></thead><tbody>
         {result.attempts.map((attempt) => <tr key={attempt.studentId}>

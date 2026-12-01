@@ -210,16 +210,21 @@ export const lessonPageRoutes = new Elysia({ prefix: "/api" })
   ]) })
   .delete("/lesson-pages/:id/classrooms/:classroomId", ({ params, request }) =>
     changeClassAssignment(request, params.id, params.classroomId, false), { params: classLessonParams })
-  .get("/classrooms/:classroomId/lesson-pages", async ({ params, request }) => {
+  .get("/classrooms/:classroomId/lesson-pages", async ({ params, request, query }) => {
     const actor = await requireActor(request);
     const [room] = await sql`SELECT id FROM classroom.classrooms
       WHERE id = ${params.classroomId} AND owner_id = ${actor.id} AND archived_at IS NULL`;
     if (!room) throw new HttpError(404, "ไม่พบห้องเรียนนี้");
+    if (query.includeUnpublished === "true") return sql`SELECT l.id, COALESCE(l.published_title, l.title) AS title,
+        l.published_at AS "publishedAt", l.published_quiz_links AS "quizLinks"
+      FROM classroom.classroom_lessons a JOIN classroom.lesson_pages l ON l.id = a.lesson_id
+      WHERE a.classroom_id = ${params.classroomId} AND l.owner_id = ${actor.id} AND l.trashed_at IS NULL
+      ORDER BY (l.published_at IS NULL), COALESCE(l.published_title, l.title), l.id`;
     return sql`SELECT l.id, l.published_title AS title FROM classroom.classroom_lessons a
       JOIN classroom.lesson_pages l ON l.id = a.lesson_id
       WHERE a.classroom_id = ${params.classroomId} AND l.trashed_at IS NULL AND l.published_blocks IS NOT NULL
       ORDER BY l.published_title, l.id`;
-  }, { params: t.Object({ classroomId: uuid }) })
+  }, { params: t.Object({ classroomId: uuid }), query: t.Object({ includeUnpublished: t.Optional(t.Literal("true")) }) })
   .get("/lesson-pages", async ({ request }) => {
     const actor = await requireActor(request);
     const trashed = new URL(request.url).searchParams.get("trashed") === "true";

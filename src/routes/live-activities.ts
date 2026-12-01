@@ -132,8 +132,11 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
     const [activities, quizzes, lessons] = await Promise.all([
-      sql`SELECT l.id, l.title, l.kind, l.phase, l.created_at AS "createdAt", l.include_in_gradebook AS "includeInGradebook"
+      sql`SELECT l.id, l.title, l.kind, l.phase, l.created_at AS "createdAt", l.include_in_gradebook AS "includeInGradebook",
+          COALESCE(p.published_title, p.title) AS "lessonTitle"
         FROM classroom.live_activities l LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id
+        LEFT JOIN classroom.classroom_lessons a ON a.lesson_id=l.lesson_id AND a.classroom_id=l.classroom_id
+        LEFT JOIN classroom.lesson_pages p ON p.id=a.lesson_id AND p.trashed_at IS NULL
         WHERE l.classroom_id=${params.classroomId} AND q.trashed_at IS NULL ORDER BY l.created_at DESC LIMIT 100`,
       sql`SELECT id, published_title AS title FROM classroom.quizzes WHERE owner_id=${actor.id}
         AND published_at IS NOT NULL AND trashed_at IS NULL ORDER BY published_title`,
@@ -191,7 +194,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
   }) })
   .get("/student/live-activities", async ({ request, query }) => {
     const actor = await requireStudent(request);
-    return sql`SELECT l.id, l.title, l.kind, l.phase, l.classroom_id AS "classroomId", c.name AS "classroomName"
+    return sql`SELECT l.id, l.title, l.kind, l.phase, l.classroom_id AS "classroomId", c.name AS "classroomName", l.created_at AS "createdAt"
       FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id AND c.archived_at IS NULL
       JOIN classroom.students s ON s.classroom_id=c.id AND s.archived_at IS NULL AND s.account_id=${actor.id}
       LEFT JOIN classroom.quizzes q ON q.id=l.quiz_id

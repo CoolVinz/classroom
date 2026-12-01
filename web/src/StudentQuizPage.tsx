@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { learningDate, quizRoundStatus } from "./LearningList";
 import { StudentAttendance } from "./StudentAttendance";
 
-type Round = { roundId: string; quizId: string; classroomId: string; classroomName: string; title: string; status: "awaiting_open" | "open" | "closed"; durationMinutes: number | null; attemptId: string | null; finishedAt: string | null; score: string | null };
+type Round = { roundId: string; quizId: string; classroomId: string; classroomName: string; title: string; status: keyof typeof quizRoundStatus; durationMinutes: number | null; attemptId: string | null; finishedAt: string | null; score: string | null; createdAt: string };
 type Choice = { id: string; text: string; imageId: string | null };
 type Question = { id: string; prompt: string; imageId: string | null; points: number; choices: Choice[]; selectedChoiceId: string | null; correctChoiceId?: string | null; isCorrect?: boolean; awardedPoints?: number; explanation?: string };
 type Attempt = { id: string; roundId: string; title: string; description: string; status: string; revision: number; answers: Record<string, string | null>; startedAt: string; expiresAt: string | null; finishedAt: string | null; score: string | null; maxScore: number; solutionsReleased: boolean; questions: Question[] };
 
-export function StudentQuizPage({ student }: { student: { displayName: string } }) {
-  const quizId = window.location.pathname.split("/")[2] ?? "";
+export function StudentQuizPage({ student, quizId, classroomId, exactRoundId }: {
+  student: { displayName: string }; quizId: string; classroomId?: string; exactRoundId?: string;
+}) {
   const [rounds, setRounds] = useState<Round[]>([]); const [roundId, setRoundId] = useState("");
   const [attempt, setAttempt] = useState<Attempt | null>(null); const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false); const [saveState, setSaveState] = useState("ยังไม่มีคำตอบที่ต้องบันทึก");
@@ -19,22 +21,33 @@ export function StudentQuizPage({ student }: { student: { displayName: string } 
   const saveStateRef = useRef({ id: "", revision: 0, answers: {} as Record<string, string | null> });
   const selectedRound = rounds.find((round) => round.roundId === roundId) ?? rounds[0] ?? null;
 
-  const loadRounds = useCallback(async () => {
+  const fetchRounds = useCallback(async (signal?: AbortSignal) => {
+    const result = await api<Round[]>(`/student/quizzes/${quizId}`, { signal });
+    return result.filter((round) => (!classroomId || round.classroomId === classroomId) &&
+      (!exactRoundId || round.roundId === exactRoundId));
+  }, [quizId, classroomId, exactRoundId]);
+  const loadRounds = useCallback(async (signal?: AbortSignal) => {
     setLoading(true); setError("");
     try {
-      const next = await api<Round[]>(`/student/quizzes/${quizId}`);
+      const next = await fetchRounds(signal);
+      if (signal?.aborted) return;
       setRounds(next);
       const selected = next.find((round) => round.roundId === roundId) ?? next[0] ?? null;
       setRoundId(selected?.roundId ?? "");
-      if (selected?.attemptId) await loadAttempt(selected.attemptId);
+      if (selected?.attemptId) await loadAttempt(selected.attemptId, signal);
       else { setAttempt(null); setSaveState("ยังไม่มีคำตอบที่ต้องบันทึก"); }
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "โหลดแบบทดสอบไม่สำเร็จ"); }
-    finally { setLoading(false); }
-  }, [quizId]);
-  useEffect(() => { void loadRounds(); }, [loadRounds]);
+    } catch (reason) { if (!signal?.aborted) setError(reason instanceof Error ? reason.message : "โหลดแบบทดสอบไม่สำเร็จ"); }
+    finally { if (!signal?.aborted) setLoading(false); }
+  }, [fetchRounds]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadRounds(controller.signal);
+    return () => controller.abort();
+  }, [loadRounds]);
 
-  const loadAttempt = useCallback(async (id: string) => {
-    const next = await api<Attempt>(`/student/quiz-attempts/${id}`);
+  const loadAttempt = useCallback(async (id: string, signal?: AbortSignal) => {
+    const next = await api<Attempt>(`/student/quiz-attempts/${id}`, { signal });
+    if (signal?.aborted) return;
     setAttempt(next);
     saveStateRef.current = { id: next.id, revision: next.revision, answers: next.answers ?? {} };
     if (next.finishedAt) setSaveState("ส่งแล้ว");
@@ -52,12 +65,12 @@ export function StudentQuizPage({ student }: { student: { displayName: string } 
   async function start() {
     if (!selectedRound) return;
     setBusy(true); setError("");
-    try { await loadAttempt((await api<Attempt>(`/student/quiz-rounds/${selectedRound.roundId}/start`, { method: "POST", body: JSON.stringify({}) })).id); await loadRoundsAfterStart(); }
+    try {
+      await loadAttempt((await api<Attempt>(`/student/quiz-rounds/${selectedRound.roundId}/start`, { method: "POST", body: JSON.stringify({}) })).id);
+      setRounds(await fetchRounds());
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : "เริ่มแบบทดสอบไม่สำเร็จ"); }
     finally { setBusy(false); }
-  }
-  async function loadRoundsAfterStart() {
-    const next = await api<Round[]>(`/student/quizzes/${quizId}`); setRounds(next);
   }
 
   const save = useCallback(async (answers: Record<string, string | null>) => {
@@ -101,7 +114,7 @@ export function StudentQuizPage({ student }: { student: { displayName: string } 
       if (pendingSave.current) await pendingSave.current;
       const done = await api<Attempt>(`/student/quiz-attempts/${attempt.id}/submit`, { method: "POST", body: JSON.stringify({ expectedRevision: saveStateRef.current.revision, answers: saveStateRef.current.answers }) });
       setAttempt(done); saveStateRef.current = { id: done.id, revision: done.revision, answers: done.answers }; setSaveState("ส่งแล้ว");
-      await loadRoundsAfterStart();
+      setRounds(await fetchRounds());
     } catch (reason) { setError(reason instanceof Error ? reason.message : "ส่งแบบทดสอบไม่สำเร็จ"); }
     finally { submitting.current = false; setBusy(false); }
   }
@@ -119,10 +132,12 @@ export function StudentQuizPage({ student }: { student: { displayName: string } 
   const imageUrl = (imageId: string) => `/api/student/quiz-attempts/${attempt?.id}/images/${imageId}`;
   const started = Boolean(attempt);
   const finished = Boolean(attempt?.finishedAt);
+  const returnClassroom = classroomId ?? selectedRound?.classroomId;
+  const back = returnClassroom ? `/classrooms/${returnClassroom}/join` : "/";
   return <main className="public-lesson-page student-quiz-page"><div className="public-lesson-brand"><a href="/">ห้องเรียน</a><span>นักเรียน · {student.displayName}</span></div><StudentAttendance />
-    <section className="panel quiz-student-card"><header><div><p className="eyebrow">แบบทดสอบ</p><h1>{attempt?.title ?? selectedRound?.title ?? "แบบทดสอบ"}</h1></div><button className="text-button" onClick={() => window.location.assign("/")}>กลับหน้าหลัก</button></header>
-      {loading ? <p className="inline-loading"><i className="spinner"/>กำลังโหลดแบบทดสอบ…</p> : error && !attempt ? <p className="form-error" role="alert">{error} <button className="text-button" onClick={() => void loadRounds()}>ลองอีกครั้ง</button></p> : !rounds.length ? <div className="empty"><span>▤</span><h2>ยังไม่มีรอบที่เข้าร่วมได้</h2><p>ตรวจสอบว่าครูเปิดรอบและเชื่อมบัญชี Google ของคุณกับรายชื่อห้องเรียนแล้ว</p></div> : <>
-        {rounds.length > 1 && <label className="room-select">เลือกห้อง / รอบ<select value={selectedRound?.roundId ?? ""} onChange={(event) => void chooseRound(event.target.value)}>{rounds.map((round) => <option key={round.roundId} value={round.roundId}>{round.classroomName} · {round.title} · {round.status === "open" ? "เปิด" : round.status === "closed" ? "ปิด" : "รอเปิด"}</option>)}</select></label>}
+    <section className="panel quiz-student-card"><header><div><p className="eyebrow">แบบทดสอบ{selectedRound && ` · ${selectedRound.classroomName}`}</p><h1>{attempt?.title ?? selectedRound?.title ?? "แบบทดสอบ"}</h1></div><a className="text-button" href={back}>{returnClassroom ? "กลับห้องเรียน" : "กลับหน้าหลัก"}</a></header>
+      {loading ? <p className="inline-loading"><i className="spinner"/>กำลังโหลดแบบทดสอบ…</p> : error && !attempt ? <p className="form-error" role="alert">{error} <button className="text-button" onClick={() => void loadRounds()}>ลองอีกครั้ง</button></p> : !rounds.length ? <div className="empty"><span>▤</span><h2>{exactRoundId ? "รอบแบบทดสอบนี้ไม่สามารถเข้าถึงได้" : "ยังไม่มีรอบที่เข้าร่วมได้"}</h2><p>{classroomId ? "ตรวจสอบการมอบหมายและสิทธิ์เข้าห้องเรียนกับคุณครู" : "ตรวจสอบว่าครูเปิดรอบและเชื่อมบัญชี Google ของคุณกับรายชื่อห้องเรียนแล้ว"}</p></div> : <>
+        {rounds.length > 1 && <label className="room-select">{classroomId ? "เลือกรอบ" : "เลือกห้อง / รอบ"}<select value={selectedRound?.roundId ?? ""} onChange={(event) => void chooseRound(event.target.value)}>{rounds.map((round) => <option key={round.roundId} value={round.roundId}>{[!classroomId && round.classroomName, round.title, quizRoundStatus[round.status], learningDate(round.createdAt)].filter(Boolean).join(" · ")}</option>)}</select></label>}
         {!started && selectedRound && <div className="quiz-round-start"><p>{selectedRound.classroomName} · {selectedRound.durationMinutes ? `เวลา ${selectedRound.durationMinutes} นาที` : "ไม่จำกัดเวลา"}</p><p>{selectedRound.status === "awaiting_open" ? "ครูยังไม่เปิดแบบทดสอบ" : selectedRound.status === "closed" ? "รอบนี้ปิดแล้ว" : "เมื่อเริ่มแล้ว ระบบจะบันทึกความพยายามไว้ให้กลับมาทำต่อได้"}</p><button className="button button-primary" disabled={busy || selectedRound.status !== "open"} onClick={() => void start()}>{busy ? "กำลังเริ่ม…" : "เริ่มทำแบบทดสอบ"}</button></div>}
         {started && attempt && <><div className="quiz-attempt-summary"><div><strong>{attempt.questions.length} ข้อ · {attempt.maxScore} คะแนน</strong><small>{finished ? "ส่งคำตอบแล้ว" : "ความคืบหน้าบันทึกอัตโนมัติ"}</small></div>{secondsLeft !== null && !finished && <strong className="quiz-timer" aria-live="polite">เหลือ {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, "0")}</strong>}{finished && <strong className="quiz-score">คะแนน {attempt.score} / {attempt.maxScore}</strong>}</div>
           {attempt.description && <p className="quiz-description">{attempt.description}</p>}

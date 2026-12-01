@@ -171,6 +171,10 @@ describe("student submission API", () => {
       const signedIn = await googleLogin(studentIdentityToken, "csrf-token", "csrf-token", `/quizzes/${returnQuizId}`);
       expect(signedIn.status).toBe(303);
       expect(new URL(signedIn.headers.get("location")!).pathname).toBe(`/quizzes/${returnQuizId}`);
+      const scopedQuizPath = `/quizzes/${returnQuizId}/classrooms/${roomB}/rounds/${randomUUID()}`;
+      const scopedSignIn = await googleLogin(studentIdentityToken, "csrf-token", "csrf-token", scopedQuizPath);
+      expect(scopedSignIn.status).toBe(303);
+      expect(new URL(scopedSignIn.headers.get("location")!).pathname).toBe(scopedQuizPath);
       studentToken = signedIn.headers.get("set-cookie")!.split(";")[0].split("=")[1];
       let studentHeaders = { cookie: signedIn.headers.get("set-cookie")!.split(";")[0], origin: "http://localhost:3000" };
       const teacherHeaders = { cookie: `classroom_session=${teacherToken}`, origin: "http://localhost:3000" };
@@ -999,6 +1003,20 @@ describe("student submission API", () => {
       expect((await learningRequest(`/public/lesson-pages/${lesson.id}/images/${restrictedImage.id}/content`, "GET", {})).status).toBe(200);
       expect((await learningRequest(assignLesson, "PUT", { cookie: `classroom_session=${otherTeacherToken}`, origin: "http://localhost:3000" })).status).toBe(404);
       expect((await learningRequest(assignLesson, "PUT")).status).toBe(200);
+      const unpublished = await (await learningRequest("/lesson-pages", "POST", teacherHeaders, { title: "Unpublished classroom lesson" })).json() as { id: string };
+      lessonPageIds.push(unpublished.id);
+      expect((await learningRequest(`/lesson-pages/${unpublished.id}/publish`, "POST", teacherHeaders, {
+        title: "Unpublished classroom lesson", blocks: [{ type: "text", text: "Test lesson" }], expectedRevision: 0,
+      })).status).toBe(200);
+      expect((await learningRequest(`/lesson-pages/${unpublished.id}/classrooms/${roomA}`, "PUT")).status).toBe(200);
+      expect((await learningRequest(`/lesson-pages/${unpublished.id}/unpublish`, "POST", teacherHeaders, { expectedRevision: 1 })).status).toBe(200);
+      const roomLessonList = `/classrooms/${roomA}/lesson-pages`;
+      expect(await (await learningRequest(roomLessonList)).json()).toEqual([]);
+      const detailedLessonList = roomLessonList + "?includeUnpublished=true";
+      expect(await (await learningRequest(detailedLessonList)).json()).toEqual([
+        { id: unpublished.id, title: "Unpublished classroom lesson", publishedAt: null, quizLinks: null },
+      ]);
+      expect((await learningRequest(detailedLessonList, "GET", { cookie: `classroom_session=${otherTeacherToken}` })).status).toBe(404);
       const imagePath = `${classLesson}/images/${restrictedImage.id}/content`;
       expect((await learningRequest(`/public/lesson-pages/${lesson.id}`, "GET", {})).status).toBe(404);
       expect((await learningRequest(`/public/lesson-pages/${lesson.id}/images/${restrictedImage.id}/content`, "GET", {})).status).toBe(404);
@@ -1130,6 +1148,14 @@ describe("student submission API", () => {
       expect((await createRound(roomA, lesson.id)).status).toBe(422);
       const classRound = await (await createRound(roomB, lesson.id)).json() as { id: string };
       const secondClassRound = await (await createRound(roomB, null)).json() as { id: string };
+      const classWorksheetList = `/classrooms/${roomB}/worksheets`;
+      expect(await (await learningRequest(classWorksheetList)).json()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: classRound.id, worksheetId: worksheet.id, lessonTitle: "Classroom lesson", status: "awaiting_open", createdAt: expect.any(String) }),
+        expect.objectContaining({ id: secondClassRound.id, worksheetId: worksheet.id, lessonTitle: null }),
+      ]));
+      expect(await (await learningRequest(`/classrooms/${roomA}/worksheets`)).json()).toEqual([]);
+      expect((await learningRequest(classWorksheetList, "GET", studentHeaders)).status).toBe(401);
+      expect((await learningRequest(classWorksheetList, "GET", { cookie: `classroom_session=${otherTeacherToken}` })).status).toBe(404);
       expect((await saveWorksheet(2, true, { ...worksheetContent, questions: [{ ...worksheetContent.questions[0], points: 11 }] })).status).toBe(200);
       const studentRoundPath = `/student/worksheet-rounds/${classRound.id}`;
       const teacherRoundPath = `/classrooms/${roomB}/worksheets/${classRound.id}`;

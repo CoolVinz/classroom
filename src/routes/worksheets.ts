@@ -72,7 +72,7 @@ export const worksheetRoutes = new Elysia({ prefix: "/api" })
       FROM classroom.worksheets WHERE id = ${params.id} AND owner_id = ${actor.id}`;
     if (!worksheet) throw new HttpError(404, "ไม่พบใบงาน");
     const rounds = await sql`SELECT r.id, r.classroom_id AS "classroomId", c.name AS "classroomName",
-        r.lesson_id AS "lessonId", l.published_title AS "lessonTitle", r.title, r.status, r.max_score AS "maxScore"
+        r.lesson_id AS "lessonId", l.published_title AS "lessonTitle", r.title, r.status, r.max_score AS "maxScore", r.created_at AS "createdAt"
       FROM classroom.worksheet_rounds r JOIN classroom.classrooms c ON c.id = r.classroom_id
       LEFT JOIN classroom.lesson_pages l ON l.id = r.lesson_id
       WHERE r.worksheet_id = ${params.id} AND c.owner_id = ${actor.id} AND c.archived_at IS NULL
@@ -97,6 +97,17 @@ export const worksheetRoutes = new Elysia({ prefix: "/api" })
     }
     return item;
   }, { params: idParams, body: t.Object({ title: titleSchema, questions: t.Unknown(), expectedRevision: t.Integer({ minimum: 0 }), publish: t.Boolean() }) })
+  .get("/classrooms/:classroomId/worksheets", async ({ request, params, set }) => {
+    const actor = await requireActor(request);
+    const [room] = await sql`SELECT id FROM classroom.classrooms
+      WHERE id = ${params.classroomId} AND owner_id = ${actor.id} AND archived_at IS NULL`;
+    if (!room) throw new HttpError(404, "ไม่พบห้องเรียนนี้");
+    set.headers["cache-control"] = "no-store";
+    return sql`SELECT r.id, r.worksheet_id AS "worksheetId", r.title, r.status, r.created_at AS "createdAt",
+        CASE WHEN l.trashed_at IS NULL THEN COALESCE(l.published_title, l.title) END AS "lessonTitle"
+      FROM classroom.worksheet_rounds r LEFT JOIN classroom.lesson_pages l ON l.id = r.lesson_id
+      WHERE r.classroom_id = ${room.id} ORDER BY r.created_at DESC, r.id`;
+  }, { params: classParams })
   .post("/classrooms/:classroomId/worksheets", async ({ request, params, body }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
@@ -181,7 +192,7 @@ export const studentWorksheetRoutes = new Elysia({ prefix: "/api/student" })
     set.headers["cache-control"] = "no-store";
     const account = (await requireStudent(request)).id;
     return sql`SELECT r.id, r.classroom_id AS "classroomId", c.name AS "classroomName", r.title, r.status,
-        r.max_score AS "maxScore", a.started_at AS "startedAt", a.score, a.submitted_at AS "submittedAt"
+        r.max_score AS "maxScore", r.created_at AS "createdAt", a.started_at AS "startedAt", a.score, a.submitted_at AS "submittedAt"
       FROM classroom.worksheet_rounds r JOIN classroom.classrooms c ON c.id = r.classroom_id AND c.archived_at IS NULL
       JOIN classroom.students s ON s.classroom_id = c.id AND s.account_id = ${account} AND s.archived_at IS NULL
       LEFT JOIN classroom.worksheet_attempts a ON a.round_id = r.id AND a.student_id = s.id

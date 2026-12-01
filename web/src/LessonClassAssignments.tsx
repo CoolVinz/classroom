@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import type { WioLabSettings } from "../../src/wio-labs";
 import { api } from "./api";
+import { useLearningTarget } from "./LearningList";
 import { defaultWioLabSettings, WioLabSettingsFields } from "./WioLabSettingsFields";
 
 type LabChoice = { id: string; title: string };
 type Classroom = { id: string; name: string; assigned: boolean; wioLab: (LabChoice & { active: boolean }) | null; wioChoices: LabChoice[] };
 type ClassAssignments = { legacyPublic: boolean; publishedWioLab: WioLabSettings | null; classrooms: Classroom[] };
 
-export function LessonClassAssignments({ id, published, publishedRevision, onError }: {
-  id: string; published: boolean; publishedRevision: number | null; onError: (message: string) => void;
+export function LessonClassAssignments({ id, classroomId, published, publishedRevision, onError }: {
+  id: string; classroomId?: string; published: boolean; publishedRevision: number | null; onError: (message: string) => void;
 }) {
   const [data, setData] = useState<ClassAssignments | null>(null);
   const [busy, setBusy] = useState(false);
+  const rooms = data?.classrooms.filter((room) => !classroomId || room.id === classroomId);
+  useLearningTarget(classroomId, Boolean(rooms?.length));
   const path = `/lesson-pages/${id}/classrooms`;
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
@@ -49,8 +52,9 @@ export function LessonClassAssignments({ id, published, publishedRevision, onErr
     <h2>ห้องเรียนที่ได้รับบทเรียน</h2>
     <p className="muted">{published ? "นักเรียนในห้องที่เลือกจะเห็นบทเรียนในหน้าห้องเรียนของตน" : "เผยแพร่บทเรียนก่อนเพิ่มห้องเรียน"}</p>
     {data?.legacyPublic && published && <p className="muted">ลิงก์นี้เปิดสาธารณะอยู่ การมอบหมายครั้งแรกจะจำกัดให้เฉพาะนักเรียนในห้องที่เลือก <a href={`/lessons/${id}`} target="_blank" rel="noreferrer">ดูหน้าสาธารณะ</a></p>}
-    {data ? data.classrooms.length ? data.classrooms.map((room) =>
-      <ClassroomLabRow key={room.id} lessonId={id} room={room} published={published} busy={busy} template={data.publishedWioLab}
+    {rooms ? rooms.length ? rooms.map((room) =>
+      <ClassroomLabRow key={room.id} lessonId={id} room={room} published={published} busy={busy} template={data?.publishedWioLab ?? null}
+        focused={room.id === classroomId}
         assign={(existingLabId) => assign(room, existingLabId)}
         saveLab={(changes) => mutate(`${path}/${room.id}/wio-lab`, {
           method: "PUT", body: JSON.stringify({ expectedAssignmentId: room.wioLab?.id ?? null, ...changes }),
@@ -59,8 +63,9 @@ export function LessonClassAssignments({ id, published, publishedRevision, onErr
   </section>;
 }
 
-function ClassroomLabRow({ lessonId, room, published, busy, template, assign, saveLab }: {
+function ClassroomLabRow({ lessonId, room, published, busy, template, focused, assign, saveLab }: {
   lessonId: string; room: Classroom; published: boolean; busy: boolean; template: WioLabSettings | null;
+  focused: boolean;
   assign: (existingLabId?: string) => Promise<void>;
   saveLab: (changes: { assignmentId: string | null } | { create: WioLabSettings }) => Promise<boolean>;
 }) {
@@ -91,7 +96,7 @@ function ClassroomLabRow({ lessonId, room, published, busy, template, assign, sa
     catch { setCopy("manual"); }
   }
 
-  return <section className="lesson-class-room" aria-label={room.name}>
+  return <section className={`lesson-class-room${focused ? " class-learning-target" : ""}`} id={focused ? "learning-target-" + room.id : undefined} tabIndex={focused ? -1 : undefined} aria-label={room.name}>
     <div className="lesson-actions">
       <strong>{room.name}</strong>
       {!room.assigned && selectLab}

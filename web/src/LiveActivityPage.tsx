@@ -60,7 +60,7 @@ function Cloud({ terms }: { terms: CloudTerm[] }) {
   </div>;
 }
 
-export default function LiveActivityPage({ id, student }: { id: string; student: boolean }) {
+export default function LiveActivityPage({ id, student, returnToClassroom }: { id: string; student: boolean; returnToClassroom?: () => void }) {
   const path = "/live-activities/" + id;
   const [activity, setActivity] = useState<Activity | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -150,8 +150,11 @@ export default function LiveActivityPage({ id, student }: { id: string; student:
   const walkPoll = poll?.mode === "walk";
   const choices = question?.choices ?? (walkPoll ? poll.choices.map((text, index) => ({ id: String(index), text, imageId: null })) : []);
   const myIdeaCount = activity?.ideas.filter((item) => item.mine).length ?? 0;
+  const backLink = returnToClassroom
+    ? <button className="text-button" type="button" onClick={returnToClassroom}>← กลับห้องเรียน</button>
+    : <a href="/">← ห้องเรียน</a>;
   return <main className="live-page">
-    <header className="live-header"><div><a href="/">← ห้องเรียน</a><small>{activity?.classroomName ?? "กิจกรรมสด"}</small>
+    <header className="live-header"><div>{backLink}<small>{activity?.classroomName ?? "กิจกรรมสด"}</small>
       <h1>{activity?.title ?? "ห้องกิจกรรม"}</h1></div>
       {activity && <span className="live-phase">{livePhaseLabel(activity.phase)}</span>}</header>
     {student && <div className="live-attendance"><StudentAttendance/></div>}
@@ -230,7 +233,7 @@ export default function LiveActivityPage({ id, student }: { id: string; student:
             <tbody>{results.map((row) => <tr key={row.id}><td>{row.studentNumber ?? "—"}</td><td>{row.displayName}</td><td>{row.joined ? row.score ?? "—" : "ไม่ได้เข้าร่วม"}</td></tr>)}</tbody></table></div>
             : <p className="muted">กำลังโหลดผล…</p>}</>}
       </section>}
-      {activity.phase === "cancelled" && <section className="panel live-card"><h2>กิจกรรมถูกยกเลิก</h2><a href="/">กลับห้องเรียน</a></section>}
+      {activity.phase === "cancelled" && <section className="panel live-card"><h2>กิจกรรมถูกยกเลิก</h2>{backLink}</section>}
     </>}
   </main>;
 }

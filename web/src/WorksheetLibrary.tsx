@@ -2,26 +2,39 @@ import { AiImportPanel } from "./AiImportPanel";
 import { useEffect, useState } from "react";
 import type { WorksheetAnswers, WorksheetQuestion, WorksheetQuestionType } from "../../src/worksheet-core";
 import { api } from "./api";
+import { learningDate, useLearningTarget } from "./LearningList";
 import { worksheetStatus, type WorksheetRound } from "./WorksheetActivity";
 
 type Classroom = { id: string; name: string };
 type LibraryItem = { id: string; title: string; publishedTitle: string | null };
-type Round = WorksheetRound & { classroomId: string; lessonId: string | null; lessonTitle: string | null };
+type Round = WorksheetRound & { classroomId: string; lessonId: string | null; lessonTitle: string | null; createdAt: string };
 type Editor = LibraryItem & { revision: number; questions: WorksheetQuestion[]; rounds: Round[] };
 type Results = { status: Round["status"]; questions: WorksheetQuestion[]; students: { id: string; displayName: string; studentNumber: number | null; startedAt: string | null; submittedAt: string | null; score: number | null; answers: WorksheetAnswers | null }[] };
 const newQuestion = (type: WorksheetQuestionType): WorksheetQuestion => ({ id: crypto.randomUUID(), type, prompt: "", points: 1, choices: type === "choice" ? ["", ""] : type === "boolean" ? ["ถูก", "ผิด"] : [], correctChoice: null, acceptedAnswers: [] });
 
-export function WorksheetLibrary({ classrooms, onError, onDirtyChange }: { classrooms: Classroom[]; onError: (message: string) => void; onDirtyChange: (dirty: boolean) => void }) {
+export function WorksheetLibrary({ classrooms, initialId, initialClassroomId, initialRoundId, onError, onDirtyChange }: {
+  classrooms: Classroom[]; initialId?: string; initialClassroomId?: string; initialRoundId?: string; onError: (message: string) => void; onDirtyChange: (dirty: boolean) => void;
+}) {
   const [library, setLibrary] = useState<LibraryItem[] | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [createTitle, setCreateTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [classroomId, setClassroomId] = useState("");
+  const [classroomId, setClassroomId] = useState(initialClassroomId ?? "");
   const [lessonId, setLessonId] = useState("");
   const [resultsRound, setResultsRound] = useState<Round | null>(null);
+  const visibleRounds = editor?.rounds.filter((round) => !initialClassroomId || !classroomId || round.classroomId === classroomId) ?? [];
+  useLearningTarget(initialRoundId, visibleRounds.some((round) => round.id === initialRoundId));
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
   useEffect(() => { void reloadLibrary(); }, []);
+  useEffect(() => {
+    if (!initialId) return;
+    const controller = new AbortController();
+    void open(initialId, controller.signal).catch((error) => {
+      if (!controller.signal.aborted) onError((error as Error).message);
+    });
+    return () => controller.abort();
+  }, [initialId]);
   useEffect(() => {
     if (!dirty) return;
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
@@ -39,9 +52,11 @@ export function WorksheetLibrary({ classrooms, onError, onDirtyChange }: { class
     catch (error) { onError((error as Error).message); }
     finally { setBusy(false); }
   }
-  async function open(id: string) {
-    setEditor(await api<Editor>(`/worksheets/${id}`));
-    setDirty(false); setResultsRound(null); setClassroomId(""); setLessonId("");
+  async function open(id: string, signal?: AbortSignal) {
+    const item = await api<Editor>(`/worksheets/${id}`, { signal });
+    if (signal?.aborted) return;
+    setEditor(item);
+    setDirty(false); setResultsRound(null); setClassroomId(id === initialId ? initialClassroomId ?? "" : ""); setLessonId("");
   }
   function edit(change: Partial<Editor>) {
     setEditor((current) => current && { ...current, ...change });
@@ -112,11 +127,13 @@ export function WorksheetLibrary({ classrooms, onError, onDirtyChange }: { class
         {classroomId && <LessonSelect classroomId={classroomId} value={lessonId} disabled={busy} onChange={setLessonId} />}
         <button className="button button-primary" disabled={busy || !classroomId} onClick={() => void action(async () => {
           await api(`/classrooms/${classroomId}/worksheets`, { method: "POST", body: JSON.stringify({ worksheetId: editor.id, lessonId: lessonId || null }) });
-          setClassroomId(""); setLessonId(""); await refreshRounds();
+          if (!initialClassroomId) setClassroomId("");
+          setLessonId(""); await refreshRounds();
         })}>สร้างรอบกิจกรรม</button>
       </div>}
-      {editor.rounds.map((round) => <article className="worksheet-round" key={round.id}>
-        <strong>{round.title} · {round.classroomName}</strong><span className="muted">{worksheetStatus[round.status]} · เต็ม {round.maxScore} คะแนน</span>
+      {visibleRounds.map((round) => <article className={`worksheet-round${round.id === initialRoundId ? " class-learning-target" : ""}`} key={round.id}
+        id={round.id === initialRoundId ? "learning-target-" + round.id : undefined} tabIndex={round.id === initialRoundId ? -1 : undefined}>
+        <strong>{round.title} · {round.classroomName}</strong><span className="muted">{worksheetStatus[round.status]} · {learningDate(round.createdAt)} · เต็ม {round.maxScore} คะแนน</span>
         <div className="lesson-actions">
           {round.status !== "closed" && <button className="button button-quiet" disabled={busy} onClick={() => void action(() => changeRound(round, { action: round.status === "open" ? "close" : "open" }))}>{round.status === "open" ? "ปิดรับคำตอบ" : "เปิดกิจกรรม"}</button>}
           <button className="button button-quiet" onClick={() => setResultsRound((current) => current?.id === round.id ? null : round)}>{resultsRound?.id === round.id ? "ซ่อนผล" : "ดูผล"}</button>

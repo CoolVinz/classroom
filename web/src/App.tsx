@@ -4,6 +4,7 @@ import { api } from "./api";
 import { ClassroomWork } from "./ClassroomWork";
 import { StudentRosterImport } from "./StudentRosterImport";
 import { classroomEntryPath } from "../../src/classroom-entry";
+import { studentQuizPath } from "../../src/quiz-links";
 import { ClassroomQrButton } from "./ClassroomQrButton";
 import { TestStudentAccess, TestStudentLogin } from "./TestStudentAccess";
 import { ClassroomEntryNotice, StudentPortal } from "./StudentPortal";
@@ -19,7 +20,8 @@ import { StudentAttendance } from "./StudentAttendance";
 import "./learning.css";
 import { enterGalleryFullscreen } from "./gallery-fullscreen";
 import { ClassGradebook } from "./ClassGradebook";
-import { TeacherLiveActivities } from "./LiveActivityLinks";
+import { TeacherLiveActivities, liveActivityPath } from "./LiveActivityLinks";
+import { ClassroomLearning, type LearningTarget } from "./ClassroomLearning";
 const LiveActivityPage = lazy(() => import("./LiveActivityPage"));
 
 const GalleryWorld = lazy(() => import("./GalleryWorld").then((module) => ({ default: module.GalleryWorld })));
@@ -31,6 +33,7 @@ type Status = "present" | "absent" | "late" | "excused";
 type Student = { id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email?: string | null; googleLinked?: boolean; archived?: boolean; status?: Status | null; source?: "manual" | "automatic" | null; firstArrivalAt?: string | null; lastSeenAt?: string | null; visibleSeconds?: number | null; tracking?: boolean };
 type AttendanceStudent = Omit<Student, "id"> & { studentId: string };
 type View = "home" | "classes" | "summary" | "teachers" | "lessons" | "quizzes" | "worksheets";
+type ClassTab = "attendance" | "students" | "groups" | "assignments" | "gradebook" | "summary" | "world" | "live" | "learning";
 const statuses: Status[] = ["present", "absent", "late", "excused"];
 const labels: Record<Status, string> = { present: "มาเรียน", absent: "ขาด", late: "สาย", excused: "ลา" };
 const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date());
@@ -76,6 +79,8 @@ function App() {
   const [user, setUser] = useState<User | null>(null); const [ready, setReady] = useState(false);
   const [pathname, setPathname] = useState(window.location.pathname);
   const [view, setView] = useState<View>("home"); const [selected, setSelected] = useState<Classroom | null>(null);
+  const [classTab, setClassTab] = useState<ClassTab>("attendance");
+  const [learningEditor, setLearningEditor] = useState<LearningTarget | null>(null);
   const [lessonDirty, setLessonDirty] = useState(false);
   const [rooms, setRooms] = useState<Classroom[]>([]); const [stats, setStats] = useState<Record<string, number | string> | null>(null);
   const [error, setError] = useState(""); const [busy, setBusy] = useState(false);
@@ -89,7 +94,7 @@ function App() {
   useEffect(() => { if (user && user.role !== "student") void refresh(); }, [user, refresh]);
   async function createRoom(name: string, isTest = false) {
     setBusy(true); setError("");
-    try { const room = await api<Classroom>("/classrooms", { method: "POST", body: JSON.stringify({ name, isTest }) }); setView("classes"); setSelected(room); await refresh(); }
+    try { const room = await api<Classroom>("/classrooms", { method: "POST", body: JSON.stringify({ name, isTest }) }); setView("classes"); openClass(room); await refresh(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "สร้างห้องเรียนไม่สำเร็จ"); throw reason; }
     finally { setBusy(false); }
   }
@@ -98,13 +103,24 @@ function App() {
     setLessonDirty(false);
     return true;
   }
+  function openClass(room: Classroom) {
+    setClassTab("attendance");
+    setLearningEditor(null);
+    setSelected(room);
+  }
+  function switchView(next: View) {
+    if ((view === next && !selected) || !confirmLessonLeave()) return;
+    setLearningEditor(null);
+    setSelected(null);
+    setView(next);
+  }
   function navigate(path: string) { window.history.pushState(null, "", path); setPathname(path); }
   function requestGalleryFullscreen() { void enterGalleryFullscreen(); }
   function openWorld(classroomId: string) {
     requestGalleryFullscreen();
     navigate(`/world/${classroomId}`);
   }
-  async function logout() { if (!confirmLessonLeave()) return; try { await api("/auth/logout", { method: "POST" }); } catch { /* Clear the local view even when the network is unavailable. */ } setUser(null); setSelected(null); setView("home"); }
+  async function logout() { if (!confirmLessonLeave()) return; try { await api("/auth/logout", { method: "POST" }); } catch { /* Clear the local view even when the network is unavailable. */ } setUser(null); setSelected(null); setLearningEditor(null); setView("home"); }
   if (!ready) return <div className="loading"><span className="spinner" />กำลังเปิดห้องเรียนของคุณ…</div>;
   if (pathname === "/tester") return <TestStudentLogin signedIn={!!user}/>;
   const lessonMatch = pathname.match(/^\/lessons\/([0-9a-f-]{36})(?:\/classrooms\/([0-9a-f-]{36}))?\/?$/i);
@@ -120,21 +136,28 @@ function App() {
   if (lessonMatch) return <PublicLessonPage key={pathname} id={lessonMatch[1]} classroomId={lessonMatch[2]} studentId={user?.role === "student" ? user.id : undefined} login={studentLogin} />;
   if (worksheetMatch) return user?.role === "student" ? <main className="public-lesson-page"><div className="public-lesson-brand"><a href="/">ห้องเรียน</a></div><StudentAttendance /><WorksheetActivity key={worksheetMatch[1]} roundId={worksheetMatch[1]} /></main> : studentLogin;
   const liveMatch = pathname.match(/^\/activities\/live\/([0-9a-f-]{36})\/?$/i);
-  if (liveMatch) return user ? <Suspense fallback={<p className="loading">กำลังเปิดกิจกรรมสด…</p>}><LiveActivityPage key={liveMatch[1]} id={liveMatch[1].toLowerCase()} student={user.role === "student"}/></Suspense> : studentLogin;
+  if (liveMatch) return user ? <Suspense fallback={<p className="loading">กำลังเปิดกิจกรรมสด…</p>}><LiveActivityPage key={liveMatch[1]} id={liveMatch[1].toLowerCase()} student={user.role === "student"}
+    returnToClassroom={selected && classTab === "learning" ? () => navigate("/") : undefined}/></Suspense> : studentLogin;
   const worldMatch = pathname.match(/^\/world\/([0-9a-f-]{36})\/?$/i);
   if (worldMatch) return user ? <div className="world-page"><Suspense fallback={<div className="loading"><span className="spinner"/>กำลังเปิดโลกเสมือน…</div>}><GalleryWorld classroomId={worldMatch[1]} user={user} close={() => navigate("/")} logout={() => void logout()} /></Suspense></div> : <Login studentOnly onLogin={setUser} />;
-  const quizMatch = pathname.match(/^\/quizzes\/([0-9a-f-]{36})\/?$/i);
-  if (quizMatch) return user?.role === "student" ? <StudentQuizPage student={user} /> : user ? <main className="public-lesson-page"><section className="panel"><h1>แบบทดสอบสำหรับนักเรียน</h1><p>กรุณาออกจากบัญชีครูและเข้าสู่ระบบด้วย Google ของนักเรียน</p><Button onClick={() => void logout()}>ออกจากระบบ</Button></section></main> : <Login studentOnly onLogin={setUser} />;
+  const quizMatch = pathname.match(studentQuizPath);
+  if (quizMatch) return user?.role === "student" ? <StudentQuizPage key={pathname} student={user} quizId={quizMatch[1].toLowerCase()} classroomId={quizMatch[2]?.toLowerCase()} exactRoundId={quizMatch[3]?.toLowerCase()} /> : user ? <main className="public-lesson-page"><section className="panel"><h1>แบบทดสอบสำหรับนักเรียน</h1><p>กรุณาออกจากบัญชีครูและเข้าสู่ระบบด้วย Google ของนักเรียน</p><Button onClick={() => void logout()}>ออกจากระบบ</Button></section></main> : studentLogin;
   if (!user) return <Login onLogin={setUser} />;
   if (user.role === "student") return <StudentPortal user={user} logout={() => void logout()} openWorld={openWorld} />;
   const regularRooms = rooms.filter((room) => !room.isTest);
   const pageNames: Record<View, string> = { home: "ภาพรวม", classes: "ห้องเรียน", summary: "สรุปการเข้าเรียน", teachers: "จัดการบัญชีครู", lessons: "บทเรียน", quizzes: "แบบทดสอบ", worksheets: "ใบงานกิจกรรม" };
   return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark">ค</div><div><strong>ห้องเรียน</strong><span>พื้นที่ของคุณครู</span></div></div><p className="side-caption">เมนู</p>
-    <nav className="side-nav" aria-label="เมนูหลัก"><button className={view === "home" && !selected ? "active" : ""} onClick={() => { if (view !== "home" && !confirmLessonLeave()) return; setView("home"); setSelected(null); }}><span>⌂</span>ภาพรวม</button><button className={view === "classes" ? "active" : ""} onClick={() => { if (view !== "classes" && !confirmLessonLeave()) return; setView("classes"); setSelected(null); }}><span>▦</span>ห้องเรียน</button><button className={view === "lessons" ? "active" : ""} onClick={() => { if (view !== "lessons" && !confirmLessonLeave()) return; setView("lessons"); setSelected(null); }}><span>▧</span>บทเรียน</button><button className={view === "quizzes" ? "active" : ""} onClick={() => { if (view !== "quizzes" && !confirmLessonLeave()) return; setView("quizzes"); setSelected(null); }}><span>✓</span>แบบทดสอบ</button><button className={view === "worksheets" ? "active" : ""} onClick={() => { if (view !== "worksheets" && !confirmLessonLeave()) return; setView("worksheets"); setSelected(null); }}><span>▤</span>ใบงานกิจกรรม</button><button className={view === "summary" ? "active" : ""} onClick={() => { if (view !== "summary" && !confirmLessonLeave()) return; setView("summary"); setSelected(null); }}><span>▤</span>สรุปการเข้าเรียน</button>{user.role === "owner" && <button className={view === "teachers" ? "active" : ""} onClick={() => { if (view !== "teachers" && !confirmLessonLeave()) return; setView("teachers"); setSelected(null); }}><span>♙</span>จัดการบัญชีครู</button>}</nav>
+    <nav className="side-nav" aria-label="เมนูหลัก"><button className={view === "home" && !selected ? "active" : ""} onClick={() => switchView("home")}><span>⌂</span>ภาพรวม</button><button className={view === "classes" ? "active" : ""} onClick={() => switchView("classes")}><span>▦</span>ห้องเรียน</button><button className={view === "lessons" ? "active" : ""} onClick={() => switchView("lessons")}><span>▧</span>บทเรียน</button><button className={view === "quizzes" ? "active" : ""} onClick={() => switchView("quizzes")}><span>✓</span>แบบทดสอบ</button><button className={view === "worksheets" ? "active" : ""} onClick={() => switchView("worksheets")}><span>▤</span>ใบงานกิจกรรม</button><button className={view === "summary" ? "active" : ""} onClick={() => switchView("summary")}><span>▤</span>สรุปการเข้าเรียน</button>{user.role === "owner" && <button className={view === "teachers" ? "active" : ""} onClick={() => switchView("teachers")}><span>♙</span>จัดการบัญชีครู</button>}</nav>
     <div className="sidebar-bottom"><div className="profile"><div className="avatar">{user.displayName.slice(0, 1)}</div><div className="profile-copy"><strong>{user.displayName}</strong><span>{user.role === "owner" ? "ผู้ดูแล" : "คุณครู"}</span></div><button className="icon-button" onClick={logout} aria-label="ออกจากระบบ" title="ออกจากระบบ">↗</button></div></div>
   </aside><main className="main-area"><header className="topbar"><div className="breadcrumb">ห้องเรียน <span>/</span> {selected?.name ?? pageNames[view]}</div><div className="date-pill"><i />{showDate(today)}</div></header><div className="page-content">{error && <div className="notice" role="alert">{error}<button onClick={() => setError("")} aria-label="ปิด">×</button></div>}
-    {selected ? <ClassDetail room={selected} user={user} refresh={refresh} back={() => setSelected(null)} onOpenWorld={requestGalleryFullscreen} logout={() => void logout()} onError={setError} /> : view === "home" ? <Dashboard user={user} rooms={regularRooms} stats={stats} create={createRoom} open={setSelected} browse={() => setView("classes")} busy={busy} /> : null}
-    {!selected && view === "classes" && <ClassList rooms={rooms} allowTest={user.role === "owner"} create={createRoom} open={setSelected} busy={busy} onError={setError} />}{!selected && view === "summary" && <SummaryPage rooms={regularRooms} />}{!selected && view === "teachers" && user.role === "owner" && <TeacherAdmin onError={setError} />}{!selected && view === "lessons" && <LessonLibrary teacherId={user.id} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "quizzes" && <QuizLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "worksheets" && <WorksheetLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}
+    {selected && learningEditor ? <>
+      <button className="back-link" type="button" onClick={() => { if (confirmLessonLeave()) setLearningEditor(null); }}>‹ กลับห้องเรียน {selected.name}</button>
+      {learningEditor.kind === "lessons" && <LessonLibrary teacherId={user.id} initialId={learningEditor.id} initialClassroomId={selected.id} onError={setError} onDirtyChange={setLessonDirty} />}
+      {learningEditor.kind === "quizzes" && <QuizLibrary classrooms={rooms} initialId={learningEditor.id} initialClassroomId={selected.id} initialRoundId={learningEditor.roundId} onError={setError} onDirtyChange={setLessonDirty} />}
+      {learningEditor.kind === "worksheets" && <WorksheetLibrary classrooms={rooms} initialId={learningEditor.id} initialClassroomId={selected.id} initialRoundId={learningEditor.roundId} onError={setError} onDirtyChange={setLessonDirty} />}
+    </> : selected ? <ClassDetail key={selected.id} room={selected} user={user} refresh={refresh} back={() => setSelected(null)} onOpenWorld={requestGalleryFullscreen} logout={() => void logout()} onError={setError}
+      tab={classTab} setTab={setClassTab} openLearning={setLearningEditor} openLive={(id) => navigate(liveActivityPath(id))} /> : view === "home" ? <Dashboard user={user} rooms={regularRooms} stats={stats} create={createRoom} open={openClass} browse={() => setView("classes")} busy={busy} /> : null}
+    {!selected && view === "classes" && <ClassList rooms={rooms} allowTest={user.role === "owner"} create={createRoom} open={openClass} busy={busy} onError={setError} />}{!selected && view === "summary" && <SummaryPage rooms={regularRooms} />}{!selected && view === "teachers" && user.role === "owner" && <TeacherAdmin onError={setError} />}{!selected && view === "lessons" && <LessonLibrary teacherId={user.id} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "quizzes" && <QuizLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "worksheets" && <WorksheetLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}
   </div></main></div>;
 }
 
@@ -183,12 +206,15 @@ function ClassList({ rooms, create, open, busy, onError, allowTest }: {
   </>;
 }
 
-function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError }: { room: Classroom; user: User; refresh: () => Promise<void>; back: () => void; onOpenWorld: () => void; logout: () => void; onError: (message: string) => void }) {
-  const [tab, setTab] = useState<"attendance" | "students" | "groups" | "assignments" | "gradebook" | "summary" | "world" | "live">("attendance"); const [name, setName] = useState(room.name); const [editing, setEditing] = useState(false);
+function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError, tab, setTab, openLearning, openLive }: {
+  room: Classroom; user: User; refresh: () => Promise<void>; back: () => void; onOpenWorld: () => void; logout: () => void; onError: (message: string) => void;
+  tab: ClassTab; setTab: (tab: ClassTab) => void; openLearning: (target: LearningTarget) => void; openLive: (id: string) => void;
+}) {
+  const [name, setName] = useState(room.name); const [editing, setEditing] = useState(false);
   async function archive() { if (!window.confirm("เก็บห้องเรียนนี้เข้าคลังหรือไม่? ประวัติและรายชื่อจะยังอยู่")) return; try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ archived: true }) }); await refresh(); back(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เก็บห้องเรียนไม่สำเร็จ"); } }
   async function rename(event: FormEvent) { event.preventDefault(); try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ name }) }); setEditing(false); await refresh(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เปลี่ยนชื่อไม่สำเร็จ"); } }
   return <><button className="back-link" onClick={back}>‹ ห้องเรียนทั้งหมด</button><div className="room-detail-heading"><div className="room-emblem">{room.name.slice(0, 1)}</div><div className="room-detail-copy"><p className="eyebrow">{room.isTest ? "ห้องเรียนทดสอบ" : "พื้นที่ดูแลของคุณ"}</p>{editing ? <form className="rename-form" onSubmit={rename}><input value={name} onChange={(e) => setName(e.target.value)} autoFocus/><Button>บันทึก</Button><Button tone="quiet" type="button" onClick={() => setEditing(false)}>ยกเลิก</Button></form> : <><h1>{room.name}</h1><p className="muted">{room.studentCount} นักเรียน</p></>}</div><div className="room-detail-actions">{!room.isTest && <ClassroomQrButton classroomId={room.id} name={room.name} />}<button className="text-button" onClick={() => setEditing(true)}>เปลี่ยนชื่อ</button><Button tone="quiet" onClick={archive}>เก็บห้องเรียน</Button></div></div>
-    <div className="tabs" role="tablist"><button className={tab === "attendance" ? "selected" : ""} onClick={() => setTab("attendance")}>บันทึกการเข้าเรียน</button><button className={tab === "students" ? "selected" : ""} onClick={() => setTab("students")}>รายชื่อนักเรียน</button><button className={tab === "groups" ? "selected" : ""} onClick={() => setTab("groups")}>จัดกลุ่ม</button><button className={tab === "assignments" ? "selected" : ""} onClick={() => setTab("assignments")}>งานและไฟล์</button><button className={tab === "gradebook" ? "selected" : ""} onClick={() => setTab("gradebook")}>สมุดคะแนน</button><button className={tab === "summary" ? "selected" : ""} onClick={() => setTab("summary")}>สรุปผล</button><button className={tab === "live" ? "selected" : ""} onClick={() => setTab("live")}>กิจกรรมสด</button><button className={tab === "world" ? "selected" : ""} onClick={() => { onOpenWorld(); setTab("world"); }}>โลกเสมือน</button></div>{tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
+    <div className="tabs" role="tablist"><button className={tab === "attendance" ? "selected" : ""} onClick={() => setTab("attendance")}>บันทึกการเข้าเรียน</button><button className={tab === "students" ? "selected" : ""} onClick={() => setTab("students")}>รายชื่อนักเรียน</button><button className={tab === "groups" ? "selected" : ""} onClick={() => setTab("groups")}>จัดกลุ่ม</button><button className={tab === "assignments" ? "selected" : ""} onClick={() => setTab("assignments")}>งานและไฟล์</button><button className={tab === "learning" ? "selected" : ""} onClick={() => setTab("learning")}>บทเรียนและกิจกรรม</button><button className={tab === "gradebook" ? "selected" : ""} onClick={() => setTab("gradebook")}>สมุดคะแนน</button><button className={tab === "summary" ? "selected" : ""} onClick={() => setTab("summary")}>สรุปผล</button><button className={tab === "live" ? "selected" : ""} onClick={() => setTab("live")}>กิจกรรมสด</button><button className={tab === "world" ? "selected" : ""} onClick={() => { onOpenWorld(); setTab("world"); }}>โลกเสมือน</button></div>{tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "learning" && <ClassroomLearning classroomId={room.id} openItem={openLearning} openLive={openLive}/> }{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
 }
 
 function Attendance({ room, onError }: { room: Classroom; onError: (message: string) => void }) {

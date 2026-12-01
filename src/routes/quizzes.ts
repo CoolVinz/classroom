@@ -543,13 +543,14 @@ async function studentRoundList(accountId: string, quizId?: string) {
       await finalizeExpired(tx, round.roundId);
     }
     return tx`SELECT r.id AS "roundId", r.quiz_id AS "quizId", r.classroom_id AS "classroomId", c.name AS "classroomName",
-        r.title, r.status, r.duration_minutes AS "durationMinutes", a.id AS "attemptId", a.finished_at AS "finishedAt", a.score::text AS score
+        r.title, r.status, r.duration_minutes AS "durationMinutes", r.created_at AS "createdAt",
+        a.id AS "attemptId", a.finished_at AS "finishedAt", a.score::text AS score
       FROM classroom.classroom_quizzes r JOIN classroom.quizzes q ON q.id = r.quiz_id AND q.trashed_at IS NULL
       JOIN classroom.classrooms c ON c.id = r.classroom_id
       JOIN classroom.students s ON s.classroom_id = c.id AND s.account_id = ${accountId}
       LEFT JOIN classroom.quiz_attempts a ON a.classroom_quiz_id = r.id AND a.student_id = s.id
       WHERE (${quizId ?? null}::uuid IS NULL OR r.quiz_id = ${quizId ?? null}::uuid)
         AND s.archived_at IS NULL AND c.archived_at IS NULL
-        AND (r.status <> 'closed' OR a.id IS NOT NULL) ORDER BY r.created_at DESC`;
+        AND (r.status <> 'closed' OR a.id IS NOT NULL) ORDER BY r.created_at DESC, r.id`;
   });
 }

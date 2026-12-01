@@ -18,7 +18,9 @@ type ImageBlock = Extract<LessonBlock, { type: "image" }>;
 type QuizLink = { quizId: string; label: string };
 type QuizOption = { id: string; title: string; publishedTitle: string | null; publishedAt: string | null; trashed?: boolean };
 
-export function LessonLibrary({ teacherId, onError, onDirtyChange }: { teacherId: string; onError: (message: string) => void; onDirtyChange: (dirty: boolean) => void }) {
+export function LessonLibrary({ teacherId, initialId, initialClassroomId, onError, onDirtyChange }: {
+  teacherId: string; initialId?: string; initialClassroomId?: string; onError: (message: string) => void; onDirtyChange: (dirty: boolean) => void;
+}) {
   const [lessons, setLessons] = useState<LessonRow[]>([]);
   const [showTrash, setShowTrash] = useState(false);
   const [showImages, setShowImages] = useState(false);
@@ -58,6 +60,12 @@ export function LessonLibrary({ teacherId, onError, onDirtyChange }: { teacherId
     setQuizzes([...active, ...trash.map((quiz) => ({ ...quiz, trashed: true }))]);
   }, []);
   useEffect(() => { void loadQuizOptions().catch(() => {}); }, [loadQuizOptions]);
+  useEffect(() => {
+    if (!initialId) return;
+    const controller = new AbortController();
+    void open(initialId, controller.signal);
+    return () => controller.abort();
+  }, [initialId]);
 
   async function trashLesson(id: string, name: string, expectedRevision: number, discardEdits = false) {
     if (!window.confirm(`ย้าย “${name}” ไปถังขยะหรือไม่? หน้าสาธารณะและภาพจะหยุดเปิดใช้งาน${discardEdits ? " และการแก้ไขที่ยังไม่บันทึกจะหายไป" : ""}`)) return;
@@ -84,11 +92,12 @@ export function LessonLibrary({ teacherId, onError, onDirtyChange }: { teacherId
     } catch (error) { onError(error instanceof Error ? error.message : "ลบบทเรียนถาวรไม่สำเร็จ"); }
   }
 
-  async function open(id: string) {
+  async function open(id: string, signal?: AbortSignal) {
     try {
-      const [result, nextImages] = await Promise.all([api<Lesson>("/lesson-pages/" + id), api<LessonImage[]>(`/lesson-pages/${id}/images`)]);
+      const [result, nextImages] = await Promise.all([api<Lesson>("/lesson-pages/" + id, { signal }), api<LessonImage[]>(`/lesson-pages/${id}/images`, { signal })]);
+      if (signal?.aborted) return;
       setLesson(result); setTitle(result.title); setBlocks(result.blocks); setRevision(result.revision); setImages(nextImages); setQuizLinks(result.quizLinks ?? []); setWioLab(result.wioLab ?? null); setPreview(false); setShowImages(false); setImageTarget(null);
-    } catch (error) { onError(error instanceof Error ? error.message : "เปิดบทเรียนไม่สำเร็จ"); }
+    } catch (error) { if (!signal?.aborted) onError(error instanceof Error ? error.message : "เปิดบทเรียนไม่สำเร็จ"); }
   }
 
   async function create(event: React.FormEvent) {
@@ -186,7 +195,7 @@ export function LessonLibrary({ teacherId, onError, onDirtyChange }: { teacherId
       <p className="muted">วางโค้ดตัวอย่างเพื่อตรวจสอบก่อนเผยแพร่ แล้วใส่โค้ดเป็นข้อความที่นักเรียนคัดลอกได้</p>
       <WioDemo key={lesson.id} draftScope={`${teacherId}:lesson:${lesson.id}`} preset={wioLab?.preset} />
     </section>
-    <LessonClassAssignments key={lesson.id} id={lesson.id} published={Boolean(lesson.publishedAt)} publishedRevision={lesson.publishedRevision} onError={onError} />
+    <LessonClassAssignments key={lesson.id} id={lesson.id} classroomId={lesson.id === initialId ? initialClassroomId : undefined} published={Boolean(lesson.publishedAt)} publishedRevision={lesson.publishedRevision} onError={onError} />
     <section className="panel lesson-quiz-links"><h2>ปุ่มแบบทดสอบในบทเรียน</h2><p className="muted">ปุ่มจะแสดงนอกเนื้อหา HTML และเปิดแบบทดสอบสำหรับนักเรียนที่เข้าสู่ระบบแล้ว</p>
       {quizLinks.map((link, index) => <div className="lesson-quiz-link" key={link.quizId}><label>แบบทดสอบ<select value={link.quizId} onChange={(event) => setQuizLinks((all) => all.map((item, i) => i === index ? { ...item, quizId: event.target.value } : item))}>{quizzes.filter((quiz) => quiz.id === link.quizId || !quiz.trashed).map((quiz) => <option key={quiz.id} value={quiz.id}>{quiz.publishedTitle ?? quiz.title}{quiz.trashed ? " · อยู่ในถังขยะชั่วคราว" : quiz.publishedAt ? " · เผยแพร่แล้ว" : " · ยังไม่เผยแพร่"}</option>)}</select></label><label>ข้อความบนปุ่ม<input value={link.label} maxLength={100} onChange={(event) => setQuizLinks((all) => all.map((item, i) => i === index ? { ...item, label: event.target.value } : item))}/></label><button className="text-button danger" onClick={() => setQuizLinks((all) => all.filter((_, i) => i !== index))}>นำออก</button></div>)}
       <div className="lesson-add-controls"><select aria-label="เลือกแบบทดสอบ" value={linkQuizId} onChange={(event) => setLinkQuizId(event.target.value)}><option value="">เลือกแบบทดสอบ</option>{quizzes.filter((quiz) => !quiz.trashed && !quizLinks.some((link) => link.quizId === quiz.id)).map((quiz) => <option key={quiz.id} value={quiz.id}>{quiz.title}</option>)}</select><button className="button button-quiet" disabled={!linkQuizId} onClick={() => { const quiz = quizzes.find((item) => item.id === linkQuizId); if (quiz) setQuizLinks((all) => [...all, { quizId: quiz.id, label: quiz.publishedTitle ?? quiz.title }]); setLinkQuizId(""); }}>＋ เพิ่มปุ่มแบบทดสอบ</button></div>

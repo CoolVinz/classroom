@@ -6,6 +6,8 @@
 
 Teachers open **กิจกรรมสด** under a classroom and choose a published quiz, discussion, poll, or word cloud. The room link is shareable with its roster. Students can also join from their classroom or a linked assigned lesson. The 2D room uses saved gallery appearances, keyboard and touch movement, and a button for each answer area. It supports 50 students and one owning teacher.
 
+The **บทเรียนและกิจกรรม** lists group live sessions by classroom and show the session type and status. Teachers can open the host screen and return to the originating classroom tab.
+
 - A quiz session snapshots the published questions, images, explanations, and points. The host starts one question at a time. Students can see classmates' movement and switch areas. Server-confirmed position selects a choice until the deadline or manual lock. Leaving all answer areas saves a blank. Rejoining restores the last saved choice.
 - The quiz timer starts at 30 seconds per question by default. The host chooses 10–120 seconds before creating the lobby. After lock, the app reveals the correct answer, reasoning, and answer counts. Individual scores are private. A completed quiz is practice until the teacher includes it in the gradebook. Joined students receive zero for unanswered questions. Students who never joined have a blank grade.
 - Each discussion accepts up to three short text ideas per student. Teachers see authors and may approve or hide any idea. Classmates see approved ideas without author names. The session closes when the teacher publishes a recap. The recap remains in class history and in the lesson if it is still assigned.

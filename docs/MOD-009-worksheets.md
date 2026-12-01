@@ -12,6 +12,8 @@ Teachers create reusable worksheets under **ใบงานกิจกรรม
 
 Publish a worksheet, choose a classroom under **มอบหมายกิจกรรมให้ห้องเรียน**, and create a round. Optionally link a published lesson assigned to that classroom. Open the round when ready. The round keeps its original content and maximum even when the library worksheet changes.
 
+Teachers and students find worksheet rounds under their classroom in **บทเรียนและกิจกรรม**. The teacher view shows round status and the linked lesson when available, and opens management for the selected round.
+
 Students open the activity from their dashboard or inside the linked lesson. Both use one attempt for that roster membership. Answers autosave with a revision check. Explicit submission grades once and displays the total; students never receive answer keys. Closing prevents additional submissions and leaves unfinished drafts ungraded. Create a new round for another attempt.
 
 Teachers see roster progress, submitted answers and scores. Submitted scores also appear as read-only columns in **สมุดคะแนน** and its Excel export. Zero is a score. Removing a lesson link or unassigning it from the classroom preserves the round, attempts and marks. Permanent student removal deletes that student's attempts only in the selected classroom.

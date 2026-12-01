@@ -8,17 +8,18 @@ const labels: Record<string, string> = {
   lobby: "รอเริ่ม", answering: "กำลังตอบ", revealed: "เฉลยแล้ว", discussion: "กำลังระดมความคิด", finished: "เสร็จแล้ว", cancelled: "ยกเลิก",
 };
 export const livePhaseLabel = (phase: string) => labels[phase] ?? phase;
-type ActivityLink = { id: string; title: string; kind: ActivityKind; phase: string; classroomName?: string; includeInGradebook?: boolean };
+export type LiveActivityLink = { id: string; title: string; kind: ActivityKind; phase: string; createdAt: string; classroomId?: string; classroomName?: string; lessonTitle?: string | null; includeInGradebook?: boolean };
 const kindLabels: Record<ActivityKind, string> = {
   quiz: "เดินตอบแบบทดสอบ", discussion: "ระดมความคิดและสรุปบทเรียน", poll: "โหวตสด", "word-cloud": "กลุ่มคำสด",
 };
+export const liveActivityKindLabel = (kind: ActivityKind) => kindLabels[kind];
 const historyActions: Record<ActivityKind, string> = { quiz: "ดูคะแนน", discussion: "อ่านสรุป", poll: "ดูผลโหวต", "word-cloud": "ดูกลุ่มคำ" };
 type Named = { id: string; title: string };
-type ActivityList = { activities: ActivityLink[]; quizzes: Named[]; lessons: Named[] };
+type ActivityList = { activities: LiveActivityLink[]; quizzes: Named[]; lessons: Named[] };
 const message = (reason: unknown) => reason instanceof Error ? reason.message : "โหลดกิจกรรมสดไม่สำเร็จ";
 
-export function LiveActivityLinks({ classroomId, lessonId }: { classroomId?: string; lessonId?: string }) {
-  const [items, setItems] = useState<ActivityLink[]>([]);
+export function useStudentLiveActivities(classroomId?: string, lessonId?: string, refreshVersion?: number) {
+  const [items, setItems] = useState<LiveActivityLink[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
@@ -31,7 +32,7 @@ export function LiveActivityLinks({ classroomId, lessonId }: { classroomId?: str
       if (loading || document.hidden) return;
       loading = true;
       try {
-        const result = await api<ActivityLink[]>(`/student/live-activities?${query}`, { signal: controller.signal });
+        const result = await api<LiveActivityLink[]>(`/student/live-activities?${query}`, { signal: controller.signal });
         if (!controller.signal.aborted) { setItems(result); setError(""); }
       } catch (reason) {
         if (!controller.signal.aborted) setError(message(reason));
@@ -41,8 +42,12 @@ export function LiveActivityLinks({ classroomId, lessonId }: { classroomId?: str
     const timer = setInterval(() => { void load(); }, 6000);
     window.addEventListener("focus", load);
     return () => { controller.abort(); clearInterval(timer); window.removeEventListener("focus", load); };
-  }, [classroomId, lessonId]);
+  }, [classroomId, lessonId, refreshVersion]);
+  return { items, error };
+}
 
+export function LiveActivityLinks({ classroomId, lessonId }: { classroomId?: string; lessonId?: string }) {
+  const { items, error } = useStudentLiveActivities(classroomId, lessonId);
   if (!items.length && !error) return null;
   return <section className="panel live-links"><h2>กิจกรรมสด</h2>
     {error && <p className="notice" role="alert">{error}</p>}
