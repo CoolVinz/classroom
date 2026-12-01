@@ -38,5 +38,5 @@ test("serves the Coolify health check", async (t) => {
   assert.equal(await protocol.text(), "team-exhibition-v1");
   const activities = await fetch(`http://127.0.0.1:${port}/__live_activity_protocol`);
   assert.equal(activities.status, 200);
-  assert.equal(await activities.text(), "live-activity-v4");
+  assert.equal(await activities.text(), "live-activity-v5");
 });

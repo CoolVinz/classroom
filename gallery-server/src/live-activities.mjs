@@ -220,25 +220,29 @@ export function liveActivityRoom(pool) {
         return;
       }
       member.lastGameAction = now;
+      const candidateDraw = this.gameSettings?.candidateCount !== undefined;
       const surprises = this.gameSettings?.surpriseMessages ?? [];
-      if (!surprises.length) return;
-      const message = surprises[Math.floor(Math.random() * surprises.length)];
-      const db = await pool.connect();
+      if (!candidateDraw && !surprises.length) return;
+      const message = candidateDraw ? null : surprises[Math.floor(Math.random() * surprises.length)];
+      const boxId = Number(input.boxId);
+      const payload = candidateDraw ? { entry: true, boxSerial: boxId } : { surprise: message, boxSerial: boxId };
+      let db;
       let result;
       let claimed = false;
       try {
+        db = await pool.connect();
         await db.query("BEGIN");
         await db.query(`SELECT id FROM classroom.live_activities WHERE id=$1 AND phase='discussion' FOR UPDATE`, [this.activityId]);
         const { rows: [saved] } = await db.query(`INSERT INTO classroom.live_activity_game_results
           (activity_id,classroom_id,student_id,result)
-          SELECT l.id,l.classroom_id,s.id,jsonb_build_object('surprise', $4::text, 'boxSerial', $5::integer)
+          SELECT l.id,l.classroom_id,s.id,$4::jsonb
           FROM classroom.live_activities l JOIN classroom.classrooms c ON c.id=l.classroom_id AND c.archived_at IS NULL
           JOIN classroom.students s ON s.classroom_id=l.classroom_id AND s.id=$2
           JOIN classroom.student_sessions ss ON ss.account_id=s.account_id AND ss.token_hash=$3
           WHERE l.id=$1 AND l.kind='mystery-box' AND l.phase='discussion' AND s.archived_at IS NULL
             AND ss.expires_at > clock_timestamp()
           ON CONFLICT (activity_id,student_id) DO NOTHING RETURNING result`,
-        [this.activityId, member.studentId, member.sessionHash, message, Number(input.boxId)]);
+        [this.activityId, member.studentId, member.sessionHash, payload]);
         if (saved) {
           await db.query(`INSERT INTO classroom.live_activity_participants(activity_id,classroom_id,student_id)
             SELECT $1,classroom_id,$2 FROM classroom.live_activities WHERE id=$1 ON CONFLICT DO NOTHING`, [this.activityId, member.studentId]);
@@ -247,7 +251,7 @@ export function liveActivityRoom(pool) {
         } else {
           const { rows: [existing] } = await db.query(`SELECT result FROM classroom.live_activity_game_results WHERE activity_id=$1 AND student_id=$2`,
             [this.activityId, member.studentId]);
-          result = existing?.result ?? { surprise: "เปิดกล่องไม่สำเร็จ" };
+          result = existing?.result;
         }
         await db.query("COMMIT");
         if (claimed) {
@@ -256,9 +260,10 @@ export function liveActivityRoom(pool) {
             if (this.state.gameKind === "mystery-box" && this.state.phase === "discussion" && this.state.boxes.size < 50) this.spawnBox();
           }, 1000);
         }
-        client.send("box-result", result);
+        if (result) client.send("box-result", result);
+        else client.send("activity-error", "เปิดกล่องไม่สำเร็จ");
       } catch (error) {
-        await db.query("ROLLBACK").catch(() => {});
+        if (db) await db.query("ROLLBACK").catch(() => {});
         if (error?.code === "23505" && error?.constraint === "live_activity_game_results_box_idx") {
           this.state.boxes.delete(String(input.boxId));
           this.clock.setTimeout(() => {
@@ -266,7 +271,7 @@ export function liveActivityRoom(pool) {
           }, 1000);
           client.send("activity-error", "กล่องนี้มีคนเปิดไปแล้ว ลองเลือกกล่องอื่น");
         } else client.send("activity-error", "บันทึกกล่องไม่สำเร็จ กรุณาลองอีกครั้ง");
-      } finally { db.release(); }
+      } finally { db?.release(); }
     }
 
     async recordReaction(client) {

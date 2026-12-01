@@ -16,8 +16,9 @@ type Activity = {
   revision: number; deadline: Date | null; prompt: string | null; recap: string | null;
   includeInGradebook: boolean; content: QuizContent | null; serverNow: number;
   poll: PollSnapshot | null; pollCounts: number[] | null;
-  gameSettings: { surpriseMessages?: string[]; selection?: ReactionSelection; mode?: "race" | "reaction" } | null;
-  gameStartedAt: Date | null; gameSignalAt: Date | null; gameOutcome: { selectedStudentId: string | null } | null;
+  gameSettings: { surpriseMessages?: string[]; candidateCount?: number; selection?: ReactionSelection; mode?: "race" | "reaction" } | null;
+  gameStartedAt: Date | null; gameSignalAt: Date | null;
+  gameOutcome: { selectedStudentId?: string | null; selectedCandidateIds?: string[] } | null;
 };
 type Viewer = { activity: Activity; teacher: boolean; studentId: string | null; accountId: string };
 type Pick = { studentId: string; questionIndex: number; choiceIndex: number | null };
@@ -29,7 +30,7 @@ const ended = (phase: Phase) => phase === "finished" || phase === "cancelled";
 const unavailable = () => new HttpError(404, "ไม่พบกิจกรรมสดนี้");
 const conflict = () => new HttpError(409, "สถานะกิจกรรมเปลี่ยนไปแล้ว กรุณาลองอีกครั้ง");
 
-async function checkLiveGamesService() {
+async function checkLiveGamesService(candidateDraw: boolean) {
   const unavailable = () => new HttpError(503, "เชื่อมต่อบริการกิจกรรมสดไม่ได้ กรุณากดเริ่มกิจกรรมอีกครั้งเมื่อบริการพร้อม");
   let protocol: string;
   try {
@@ -42,7 +43,7 @@ async function checkLiveGamesService() {
   } catch {
     throw unavailable();
   }
-  if (protocol !== "live-activity-v4") {
+  if (protocol !== "live-activity-v5" && (candidateDraw || protocol !== "live-activity-v4")) {
     throw new HttpError(503, "บริการกิจกรรมสดยังเป็นรุ่นเก่า กรุณากดเริ่มกิจกรรมอีกครั้งหลังอัปเดตบริการ");
   }
 }
@@ -135,6 +136,8 @@ function answersFor(content: QuizContent, picks: Pick[]): QuizAnswers {
 
 async function activityView({ activity: { content, poll, pollCounts, ownerId: _owner, quizId: _quiz, ...activity }, teacher, studentId }: Viewer) {
   const { id, phase, questionIndex } = activity;
+  const candidateCount = activity.gameSettings?.candidateCount ?? null;
+  const candidateIds = phase === "finished" ? activity.gameOutcome?.selectedCandidateIds : undefined;
   const [picks, ideas, joined, turnout, gameResults, gameProgress] = await Promise.all([
     (poll || content && questionIndex >= 0) ? sql<Pick[]>`SELECT student_id AS "studentId", question_index AS "questionIndex", choice_index AS "choiceIndex"
       FROM classroom.live_activity_choices WHERE activity_id=${id}
@@ -148,10 +151,12 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
     poll && teacher && phase === "answering" ? sql<{ count: number }[]>`SELECT COUNT(*)::int AS count
       FROM classroom.live_activity_choices WHERE activity_id=${id} AND question_index=0 AND choice_index IS NOT NULL` : [],
     studentId && ["mystery-box", "reaction-sprint"].includes(activity.kind)
-      ? sql<{ result: { finishMs?: number; falseStart?: boolean }; receivedAt: Date }[]>`SELECT result, received_at AS "receivedAt"
+      ? sql<{ result: { finishMs?: number; falseStart?: boolean; entry?: boolean }; receivedAt: Date }[]>`SELECT result, received_at AS "receivedAt"
         FROM classroom.live_activity_game_results WHERE activity_id=${id} AND student_id=${studentId}` : [],
     teacher && activity.kind === "mystery-box"
-      ? sql<{ count: number }[]>`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results WHERE activity_id=${id}` : [],
+      ? sql<{ count: number }[]>`SELECT COUNT(*)::int AS count FROM classroom.live_activity_game_results r
+        JOIN classroom.students s ON s.id=r.student_id AND s.classroom_id=r.classroom_id
+        WHERE r.activity_id=${id} AND (${candidateCount === null} OR s.archived_at IS NULL)` : [],
   ]);
   const question = content?.questions[questionIndex];
   const selected = picks.find((pick) => pick.studentId === studentId && pick.questionIndex === (poll ? 0 : questionIndex))?.choiceIndex ?? null;
@@ -163,6 +168,9 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
   const [winner] = activity.kind === "reaction-sprint" && activity.gameOutcome?.selectedStudentId
     ? await sql<{ displayName: string }[]>`SELECT display_name AS "displayName" FROM classroom.students
         WHERE id=${activity.gameOutcome.selectedStudentId} AND classroom_id=${activity.classroomId}` : [];
+  const candidates = candidateIds ? await sql<{ id: string; displayName: string }[]>`SELECT id, display_name AS "displayName"
+    FROM classroom.students WHERE classroom_id=${activity.classroomId} AND id=ANY(${candidateIds}::uuid[])
+    ORDER BY array_position(${candidateIds}::uuid[], id)` : null;
   const raceEligible = !studentId || phase === "lobby" || Boolean(joined[0] && activity.gameStartedAt && joined[0].joinedAt <= activity.gameStartedAt);
   const gameResult = gameResults[0] ?? null;
   let raceStatus: RaceStatus | null = null;
@@ -180,6 +188,9 @@ async function activityView({ activity: { content, poll, pollCounts, ownerId: _o
     gameMode: activity.kind === "reaction-sprint" ? activity.gameSettings?.mode ?? "reaction" : null,
     raceSelection: activity.kind === "reaction-sprint" ? activity.gameSettings?.selection ?? "last" : null,
     raceEligible, raceStatus,
+    candidateDraw: candidateCount === null ? null : {
+      count: candidateCount, selected: candidates, picked: studentId ? candidateIds?.includes(studentId) ?? false : false,
+    },
     gameSignalAt: activity.gameSignalAt?.toISOString() ?? null,
     gameOutcome: activity.gameOutcome ? { ...activity.gameOutcome, selectedDisplayName: winner?.displayName ?? null } : null,
     gameResult,
@@ -238,7 +249,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
       const gameKind = body.kind === "mystery-box" || body.kind === "reaction-sprint";
       const prompt = body.kind !== "quiz" && !gameKind ? cleanText(body.prompt ?? "", 1000) : null;
       let poll: PollSnapshot | null = null;
-      let gameSettings: { surpriseMessages?: string[]; selection?: ReactionSelection; mode?: "race" | "reaction" } | null = null;
+      let gameSettings: Activity["gameSettings"] = null;
       if (body.kind === "poll") {
         const choices = body.pollChoices?.map((choice) => cleanText(choice, 120));
         if (!choices || new Set(choices.map(termKey)).size !== choices.length) {
@@ -246,7 +257,9 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
         }
         poll = { mode: body.pollMode ?? "private", choices };
       }
-      if (body.kind === "mystery-box") {
+      if (body.kind === "mystery-box" && body.candidateCount !== undefined) {
+        gameSettings = { candidateCount: body.candidateCount };
+      } else if (body.kind === "mystery-box") {
         const defaults = ["บอกคำชมเพื่อนหนึ่งคน", "ทำท่าเต้น 5 วินาที", "เล่าเรื่องที่วันนี้ภูมิใจ", "เลือกเพลงที่ชอบมา 1 เพลง", "ทุกคนปรบมือให้คุณ", "ยืดเส้นยืดสายก่อนเรียนต่อ"];
         const messages = (body.surpriseMessages?.length ? body.surpriseMessages : defaults).map((message) => cleanText(message, 180));
         if (messages.length < 2 || messages.length > 40) throw new HttpError(422, "ใส่ข้อความเซอร์ไพรส์ 2–40 ข้อความ");
@@ -269,6 +282,7 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
     pollMode: t.Optional(t.Union([t.Literal("private"), t.Literal("walk")])),
     pollChoices: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 120 }), { minItems: 2, maxItems: 8 })),
     surpriseMessages: t.Optional(t.Array(t.String({ minLength: 1, maxLength: 180 }), { minItems: 2, maxItems: 40 })),
+    candidateCount: t.Optional(t.Integer({ minimum: 1, maximum: 50 })),
     selection: t.Optional(t.Union([t.Literal("first"), t.Literal("last")])),
   }) })
   .get("/student/live-activities", async ({ request, query }) => {
@@ -321,7 +335,9 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
     if (body.action === "open") {
       const { activity } = await getViewer(request, params.id);
       if (activity.revision !== body.revision || activity.phase !== "lobby") throw conflict();
-      if (activity.kind === "mystery-box" || activity.kind === "reaction-sprint") await checkLiveGamesService();
+      if (activity.kind === "mystery-box" || activity.kind === "reaction-sprint") {
+        await checkLiveGamesService(activity.gameSettings?.candidateCount !== undefined);
+      }
     }
     return sql.begin(async (tx) => {
       const viewer = await getViewer(request, params.id, tx, true);
@@ -366,7 +382,15 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
       } else if (body.action === "finish" && phase === "discussion") {
         const recap = body.recap?.trim();
         if (!recap && activity.kind === "discussion") throw new HttpError(422, "เขียนสรุปบทเรียนก่อนเผยแพร่");
-        await tx`UPDATE classroom.live_activities SET phase='finished', recap=${recap || null}, revision=revision+1 WHERE id=${id}`;
+        const count = activity.gameSettings?.candidateCount;
+        const candidates = count === undefined ? null : await tx<{ studentId: string }[]>`SELECT r.student_id AS "studentId"
+          FROM classroom.live_activity_game_results r
+          JOIN classroom.students s ON s.id=r.student_id AND s.classroom_id=r.classroom_id
+          WHERE r.activity_id=${id} AND r.result @> '{"entry":true}'::jsonb AND s.archived_at IS NULL
+          ORDER BY random() LIMIT ${count}`;
+        const outcome = candidates === null ? null : tx.json({ selectedCandidateIds: candidates.map(({ studentId }) => studentId) });
+        await tx`UPDATE classroom.live_activities SET phase='finished', recap=${recap || null}, game_outcome=${outcome},
+          revision=revision+1 WHERE id=${id}`;
       } else {
         throw conflict();
       }
@@ -436,13 +460,14 @@ export const liveActivityRoutes = new Elysia({ prefix: "/api" })
           await finishReactionSprint(current.activity, tx);
         });
       }
-      return sql`WITH outcome AS (SELECT game_outcome->>'selectedStudentId' AS "selectedStudentId"
+      return sql`WITH outcome AS (SELECT game_outcome->>'selectedStudentId' AS "selectedStudentId",
+          game_outcome->'selectedCandidateIds' AS candidates
         FROM classroom.live_activities WHERE id=${activity.id})
         SELECT s.id, s.display_name AS "displayName", s.student_number AS "studentNumber",
           p.student_id IS NOT NULL AS joined,
           COALESCE(l.kind='reaction-sprint' AND l.game_settings->>'mode'='race' AND p.joined_at <= l.game_started_at, false) AS "raceEligible",
           r.result, r.received_at AS "receivedAt",
-          (s.id=outcome."selectedStudentId"::uuid) AS selected
+          COALESCE(s.id=outcome."selectedStudentId"::uuid OR outcome.candidates ? s.id::text, false) AS selected
         FROM classroom.live_activities l JOIN classroom.students s ON s.classroom_id=l.classroom_id
         LEFT JOIN classroom.live_activity_participants p ON p.student_id=s.id AND p.activity_id=${activity.id}
         LEFT JOIN classroom.live_activity_game_results r ON r.student_id=s.id AND r.activity_id=${activity.id}

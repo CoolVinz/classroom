@@ -314,6 +314,80 @@ test.skipIf(!database)("hosts live quizzes, discussions, polls, word clouds, mys
     expect((await read(hostToken, mysteryPath + "/results")).find((row: { id: string }) => row.id === studentRows[0].id).result.surprise)
       .toBe(boxResult.gameResult.result.surprise);
 
+    const candidateBody = { kind: "mystery-box", title: "Synthetic candidate draw", candidateCount: 2 };
+    for (const candidateCount of [0, 1.5, 51]) {
+      expect((await request(hostToken, createPath, "POST", { ...candidateBody, candidateCount })).status).toBe(422);
+    }
+    const draw = await read(hostToken, createPath, "POST", candidateBody);
+    const drawPath = "/live-activities/" + draw.id;
+    const v4Gallery = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("live-activity-v4") });
+    try {
+      process.env.GALLERY_WS_URL = v4Gallery.url.origin;
+      const { revision } = await read(hostToken, drawPath);
+      expect((await request(hostToken, drawPath + "/command", "POST", { action: "open", revision })).status).toBe(503);
+      expect(await read(hostToken, drawPath)).toMatchObject({ revision, phase: "lobby" });
+    } finally {
+      process.env.GALLERY_WS_URL = currentGallery;
+      v4Gallery.stop(true);
+    }
+    const entrants: Room[] = [];
+    for (const token of studentTokens.slice(0, 5)) entrants.push((await connect(token, draw.id)).room);
+    await command("open", undefined, drawPath);
+    await waitFor(() => entrants.every((room) => room.state?.boxesReady && room.state?.players?.has(room.sessionId)));
+    entrants[0].send("open-box", { boxId: "1" });
+    entrants[1].send("open-box", { boxId: "1" });
+    await waitFor(async () => (await read(hostToken, drawPath)).gameProgress === 1);
+    const [firstEntry, secondEntry] = await Promise.all([read(firstToken, drawPath), read(secondToken, drawPath)]);
+    const losingClaim = firstEntry.gameResult ? 1 : 0;
+    expect((firstEntry.gameResult ?? secondEntry.gameResult).result).toEqual({ entry: true, boxSerial: 1 });
+    await waitFor(() => entrants[losingClaim].state.boxes.has("51"));
+    entrants[losingClaim].send("open-box", { boxId: "51" });
+    entrants[2].send("open-box", { boxId: "43" });
+    entrants[3].send("open-box", { boxId: "44" });
+    await waitFor(async () => (await read(hostToken, drawPath)).gameProgress === 4);
+    await entrants[0].leave();
+    const { room: returningEntrant } = await connect(firstToken, draw.id);
+    await waitFor(() => returningEntrant.state?.boxesReady);
+    const savedEntry = await read(firstToken, drawPath);
+    expect(savedEntry).toMatchObject({ gameResult: { result: { entry: true } }, candidateDraw: { count: 2, selected: null, picked: false } });
+    expect((await request(firstToken, drawPath + "/results")).status).toBe(401);
+
+    await sql`UPDATE classroom.students SET archived_at=NOW() WHERE id=${studentRows[3].id}`;
+    expect((await read(hostToken, drawPath)).gameProgress).toBe(3);
+    const drawRevision = (await read(hostToken, drawPath)).revision;
+    const finish = () => request(hostToken, drawPath + "/command", "POST", { action: "finish", revision: drawRevision });
+    entrants[4].send("open-box", { boxId: "45" });
+    const closed = await Promise.all([finish(), finish()]);
+    expect(closed.map((response) => response.status).sort()).toEqual([200, 409]);
+    const drawResult = await read(hostToken, drawPath);
+    const selected = drawResult.candidateDraw.selected as { id: string; displayName: string }[];
+    expect(selected).toHaveLength(2);
+    expect(new Set(selected.map(({ id }) => id)).size).toBe(2);
+    const drawRows = await read(hostToken, drawPath + "/results");
+    for (const { id } of selected) {
+      expect(drawRows.find((row: { id: string }) => row.id === id)).toMatchObject({ selected: true, result: { entry: true } });
+    }
+    expect(selected.some(({ id }) => id === studentRows[3].id)).toBe(false);
+    expect(await read(firstToken, drawPath)).toMatchObject({
+      candidateDraw: { count: 2, selected, picked: selected.some(({ id }) => id === studentRows[0].id) },
+    });
+    await sql`UPDATE classroom.students SET archived_at=NULL WHERE id=${studentRows[3].id}`;
+
+    for (const withEntry of [true, false]) {
+      const shortDraw = await read(hostToken, createPath, "POST", { ...candidateBody, candidateCount: 4 });
+      const shortPath = "/live-activities/" + shortDraw.id;
+      const { room } = await connect(firstToken, shortDraw.id);
+      await command("open", undefined, shortPath);
+      if (withEntry) {
+        await waitFor(() => room.state?.boxesReady && room.state?.players?.has(room.sessionId));
+        room.send("open-box", { boxId: "1" });
+        await waitFor(async () => (await read(hostToken, shortPath)).gameProgress === 1);
+      }
+      await command("finish", undefined, shortPath);
+      expect(await read(firstToken, shortPath)).toMatchObject({ candidateDraw: { count: 4, picked: withEntry,
+        selected: withEntry ? [{ id: studentRows[0].id, displayName: studentRows[0].display_name }] : [] } });
+    }
+
     const sprint = await read(hostToken, createPath, "POST", { kind: "reaction-sprint", title: "Synthetic race", selection: "last" });
     const sprintPath = "/live-activities/" + sprint.id;
     const { room: firstRunner } = await connect(firstToken, sprint.id);
