@@ -11,6 +11,7 @@ import { HttpError } from "./http-error";
 import { handleAppError } from "./error-handler";
 import { cleanupUnusedLessonImages, ensureUploadRoot, maxUploadBytes } from "./file-storage";
 import { courseworkRoutes } from "./routes/coursework";
+import { studentPasswordRoutes } from "./routes/student-password";
 import { studentAuthRoutes } from "./routes/student-auth";
 import { testStudentRoutes } from "./routes/test-students";
 import { studentCourseworkRoutes } from "./routes/student-coursework";
@@ -47,6 +48,7 @@ const app = new Elysia({ serve: { maxRequestBodySize: maxUploadBytes() + 1024 * 
   })
   .use(authRoutes)
   .use(studentAuthRoutes)
+  .use(studentPasswordRoutes)
   .use(testStudentRoutes)
   .use(classroomRoutes)
   .use(classroomRegistrationRoutes)
@@ -65,6 +67,12 @@ const app = new Elysia({ serve: { maxRequestBodySize: maxUploadBytes() + 1024 * 
   .use(groupSetRoutes)
   .use(lessonPageApiRoutes)
   .use(teacherRoutes)
+  .get("/student/password-setup", ({ set }) => {
+    set.headers["cache-control"] = "no-store";
+    set.headers["referrer-policy"] = "no-referrer";
+    set.headers["content-security-policy"] = appFramePolicy;
+    return file(indexFile);
+  })
   .get("/student/*", () => new Response(null, { status: 302, headers: { Location: "/?role=student" } }))
   .get("/tester", ({ set }) => {
     set.headers["cache-control"] = "no-store";

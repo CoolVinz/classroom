@@ -407,7 +407,8 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       return { studentCode, studentNumber: row.studentNumber ?? null, displayName: row.displayName === undefined ? null : cleanText(row.displayName, 120), email: row.email };
     });
     return sql.begin(async (tx) => {
-      const [room] = await tx<{ id: string; isTest: boolean }[]>`SELECT id, is_test AS "isTest" FROM classroom.classrooms WHERE id = ${params.classroomId} AND owner_id = ${actor.id} AND archived_at IS NULL FOR UPDATE`;
+      const [room] = await tx<{ id: string; isTest: boolean; passwordRoom: boolean }[]>`SELECT id, is_test AS "isTest",
+        student_auth_mode = 'password' AS "passwordRoom" FROM classroom.classrooms WHERE id = ${params.classroomId} AND owner_id = ${actor.id} AND archived_at IS NULL FOR UPDATE`;
       if (!room) throw new HttpError(404, "ไม่พบห้องเรียนนี้");
       if (room.isTest) throw new HttpError(422, "ใช้เมนูเพิ่มนักเรียนทดสอบในห้องนี้");
       const assignedNumbers = await tx<{ studentNumber: number }[]>`
@@ -432,7 +433,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         }
         if (!row.displayName) throw new HttpError(422, "นักเรียนใหม่ต้องมีชื่อ");
         if (row.studentNumber !== null && claimedNumbers.has(row.studentNumber)) throw new HttpError(409, "เลขที่ซ้ำในห้องเรียน");
-        const email = normalizeEmail(row.email) ?? studentEmailForCode(row.studentCode);
+        const email = room.passwordRoom ? null : normalizeEmail(row.email) ?? studentEmailForCode(row.studentCode);
         if (email && seenEmails.has(email)) throw new HttpError(422, "อีเมลนักเรียนซ้ำในไฟล์");
         if (email) seenEmails.add(email);
         await tx`

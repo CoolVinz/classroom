@@ -4,7 +4,7 @@ import type postgres from "postgres";
 export async function rosterRoomsForEmail(db: postgres.ISql, email: string) {
   const rooms = await db<{ id: string }[]>`
     SELECT c.id FROM classroom.classrooms c
-    WHERE c.archived_at IS NULL AND NOT c.is_test AND EXISTS (
+    WHERE c.archived_at IS NULL AND NOT c.is_test AND c.student_auth_mode = 'google' AND EXISTS (
       SELECT 1 FROM classroom.students s WHERE s.classroom_id = c.id AND s.archived_at IS NULL AND s.email = ${email}
     )
     ORDER BY c.id FOR SHARE OF c

@@ -1,7 +1,8 @@
 import { Elysia, t } from "elysia";
 import type postgres from "postgres";
 import { requireActor } from "../auth/session";
-import type { RegistrationMode } from "../classroom-entry";
+import { hashStudentPassword, studentIdPattern } from "../student-password";
+import type { RegistrationMode, StudentAuthMode } from "../classroom-entry";
 import { sql } from "../db/client";
 import { HttpError } from "../http-error";
 import { checkRequestOrigin, cleanText, googleWorkspaceDomain } from "../security";
@@ -14,8 +15,8 @@ const limitPerMinute = 120;
 const pendingLimit = 200;
 
 async function registrationRoom(db: postgres.ISql, id: string, ownerId?: string, lock?: "share" | "write") {
-  const [room] = await db<{ name: string; mode: RegistrationMode; rateLimited: boolean }[]>`
-    SELECT name, registration_mode AS mode,
+  const [room] = await db<{ name: string; mode: RegistrationMode; authMode: StudentAuthMode; rateLimited: boolean }[]>`
+    SELECT name, registration_mode AS mode, student_auth_mode AS "authMode",
       COALESCE(registration_window_started_at > statement_timestamp() - INTERVAL '1 minute'
         AND registration_window_count >= ${limitPerMinute}, false) AS "rateLimited"
     FROM classroom.classrooms
@@ -31,18 +32,25 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
   .get(publicPath, async ({ params, set }) => {
     set.headers["cache-control"] = "no-store";
     const room = await registrationRoom(sql, params.classroomId);
+    if (room.authMode === "password") return { mode: room.mode, name: room.name, authMode: room.authMode };
     return room.mode === "roster" ? { mode: room.mode } : { mode: room.mode, name: room.name };
   }, { params: classroomParams })
   .post(publicPath, async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const displayName = cleanText(body.displayName, 120);
     const code = body.studentCode.trim();
-    if (!/^[0-9]{1,50}$/.test(code)) throw new HttpError(422, "กรุณากรอกรหัสนักเรียนเป็นตัวเลข");
+    if (!studentIdPattern.test(code)) throw new HttpError(422, "กรุณากรอกรหัสนักเรียนเป็นตัวเลข");
     const classroomId = params.classroomId;
+    const initial = await registrationRoom(sql, classroomId);
+    if (initial.mode !== "open") throw new HttpError(409, "ห้องเรียนนี้ปิดรับคำขอเข้าห้องเรียน");
+    if (initial.authMode === "google" && body.password !== undefined) throw new HttpError(422, "ห้องเรียนนี้ใช้ Google");
+    if (initial.rateLimited) throw new HttpError(429, "รับคำขอไม่ได้ชั่วคราว กรุณาลองใหม่ในอีกสักครู่");
+    const passwordHash = initial.authMode === "password" ? await hashStudentPassword(body.password ?? "") : null;
     return sql.begin(async (tx) => {
       // The classroom row serializes submissions and keeps the minute limit independent of reviews.
       const room = await registrationRoom(tx, classroomId, undefined, "write");
       if (room.mode !== "open") throw new HttpError(409, "ห้องเรียนนี้ปิดรับคำขอเข้าห้องเรียน");
+      if (room.authMode !== initial.authMode) throw new HttpError(409, "วิธีเข้าสู่ระบบเปลี่ยนแล้ว กรุณาโหลดหน้าใหม่");
       const [{ count }] = await tx<{ count: number }[]>`
         SELECT count(*)::int AS count FROM classroom.registration_requests WHERE classroom_id = ${classroomId}
       `;
@@ -51,12 +59,12 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
         SELECT 1 FROM classroom.registration_requests WHERE classroom_id = ${classroomId} AND student_code = ${code}
         UNION ALL
         SELECT 1 FROM classroom.students WHERE classroom_id = ${classroomId} AND student_code = ${code}
-          AND archived_at IS NULL AND (account_id IS NOT NULL OR registration_approved_email = email)
+          AND archived_at IS NULL AND (account_id IS NOT NULL OR (${room.authMode === "google"} AND registration_approved_email = email))
         LIMIT 1
       `;
       if (duplicate) return { ok: true };
-      await tx`INSERT INTO classroom.registration_requests (classroom_id, student_code, display_name)
-        VALUES (${classroomId}, ${code}, ${displayName})`;
+      await tx`INSERT INTO classroom.registration_requests (classroom_id, student_code, display_name, password_hash)
+        VALUES (${classroomId}, ${code}, ${displayName}, ${passwordHash})`;
       await tx`UPDATE classroom.classrooms SET
         registration_window_count = CASE WHEN registration_window_started_at > statement_timestamp() - INTERVAL '1 minute'
           THEN registration_window_count + 1 ELSE 1 END,
@@ -68,6 +76,7 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
   }, { params: classroomParams, body: t.Object({
     displayName: t.String({ minLength: 1, maxLength: 120 }),
     studentCode: t.String({ minLength: 1, maxLength: 50 }),
+    password: t.Optional(t.String({ minLength: 12, maxLength: 200 })),
   }) })
   .get(requestsPath, async ({ params, request, set }) => {
     const teacher = await requireActor(request);
@@ -85,7 +94,7 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
         LEFT JOIN classroom.students s ON s.classroom_id = r.classroom_id AND s.student_code = r.student_code
         WHERE r.classroom_id = ${params.classroomId} ORDER BY r.created_at, r.id
       `;
-      return { mode: room.mode, requests };
+      return { mode: room.mode, authMode: room.authMode, requests };
     });
   }, { params: classroomParams })
   .put(requestsPath, async ({ params, request, body }) => {
@@ -99,6 +108,24 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
       return { mode };
     });
   }, { params: classroomParams, body: t.Object({ open: t.Boolean() }) })
+  .post(requestsPath + "/enable-password", async ({ params, request }) => {
+    checkRequestOrigin(request);
+    const teacher = await requireActor(request);
+    return sql.begin(async (tx) => {
+      const classroomId = params.classroomId;
+      const room = await registrationRoom(tx, classroomId, teacher.id, "write");
+      if (room.authMode === "password") return { ok: true };
+      const [existing] = await tx`
+        SELECT 1 FROM classroom.students WHERE classroom_id = ${classroomId} AND account_id IS NOT NULL
+        UNION ALL SELECT 1 FROM classroom.files WHERE classroom_id = ${classroomId} AND submitted_by_account_id IS NOT NULL
+        UNION ALL SELECT 1 FROM classroom.registration_requests WHERE classroom_id = ${classroomId}
+        LIMIT 1
+      `;
+      if (existing) throw new HttpError(409, "เปลี่ยนได้เฉพาะห้องที่ยังไม่มีบัญชีนักเรียนเชื่อมอยู่ ไฟล์ที่นักเรียนส่ง หรือคำขอค้าง");
+      await tx`UPDATE classroom.classrooms SET student_auth_mode = 'password', registration_mode = 'paused' WHERE id = ${classroomId}`;
+      return { ok: true };
+    });
+  }, { params: classroomParams })
   .post(requestsPath + "/:requestId", async ({ params, request, body }) => {
     checkRequestOrigin(request);
     const teacher = await requireActor(request);
@@ -107,8 +134,8 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
       return await sql.begin(async (tx) => {
         const room = await registrationRoom(tx, classroomId, teacher.id, "share");
         if (room.mode === "roster") throw new HttpError(409, "ห้องเรียนนี้ยังไม่เปิดรับสมัคร");
-        const [application] = await tx<{ displayName: string; studentCode: string }[]>`
-          SELECT display_name AS "displayName", student_code AS "studentCode" FROM classroom.registration_requests
+        const [application] = await tx<{ displayName: string; studentCode: string; passwordHash: string | null }[]>`
+          SELECT display_name AS "displayName", student_code AS "studentCode", password_hash AS "passwordHash" FROM classroom.registration_requests
           WHERE classroom_id = ${classroomId} AND id = ${requestId} FOR UPDATE
         `;
         if (!application) throw new HttpError(404, "ไม่พบคำขอนี้ อาจมีการตรวจสอบแล้ว");
@@ -123,16 +150,29 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
           if ((student?.id ?? null) !== (expected?.id ?? null) || (student?.email ?? null) !== (expected?.email ?? null)) {
             throw new HttpError(409, "รายชื่อนักเรียนเปลี่ยนแล้ว กรุณาโหลดคำขอใหม่ก่อนอนุมัติ");
           }
-          const domain = googleWorkspaceDomain();
-          const email = student?.email ?? `${application.studentCode}@${domain}`;
-          if (!email.endsWith("@" + domain) || (student?.accountId && student.accountEmail !== email)) {
-            throw new HttpError(409, "ตรวจสอบอีเมลโรงเรียนหรือบัญชีที่เชื่อมกับรายชื่อนักเรียนก่อนอนุมัติ");
-          }
-          if (student) {
-            await tx`UPDATE classroom.students SET email = ${email}, registration_approved_email = ${email} WHERE id = ${student.id}`;
+          if (room.authMode === "password") {
+            if (!body.identityConfirmed || !application.passwordHash || student?.accountId) {
+              throw new HttpError(409, "ตรวจสอบตัวตนและรายชื่อนักเรียนก่อนอนุมัติ");
+            }
+            const [account] = await tx<{ id: string }[]>`
+              INSERT INTO classroom.student_accounts (password_classroom_id, password_hash)
+              VALUES (${classroomId}, ${application.passwordHash}) RETURNING id
+            `;
+            if (student) await tx`UPDATE classroom.students SET account_id = ${account.id} WHERE id = ${student.id}`;
+            else await tx`INSERT INTO classroom.students (classroom_id, student_code, display_name, account_id)
+              VALUES (${classroomId}, ${application.studentCode}, ${application.displayName}, ${account.id})`;
           } else {
-            await tx`INSERT INTO classroom.students (classroom_id, student_code, display_name, email, registration_approved_email)
-              VALUES (${classroomId}, ${application.studentCode}, ${application.displayName}, ${email}, ${email})`;
+            const domain = googleWorkspaceDomain();
+            const email = student?.email ?? `${application.studentCode}@${domain}`;
+            if (!email.endsWith("@" + domain) || (student?.accountId && student.accountEmail !== email)) {
+              throw new HttpError(409, "ตรวจสอบอีเมลโรงเรียนหรือบัญชีที่เชื่อมกับรายชื่อนักเรียนก่อนอนุมัติ");
+            }
+            if (student) {
+              await tx`UPDATE classroom.students SET email = ${email}, registration_approved_email = ${email} WHERE id = ${student.id}`;
+            } else {
+              await tx`INSERT INTO classroom.students (classroom_id, student_code, display_name, email, registration_approved_email)
+                VALUES (${classroomId}, ${application.studentCode}, ${application.displayName}, ${email}, ${email})`;
+            }
           }
         }
         await tx`DELETE FROM classroom.registration_requests WHERE classroom_id = ${classroomId} AND id = ${requestId}`;
@@ -147,7 +187,7 @@ export const classroomRegistrationRoutes = new Elysia({ prefix: "/api" })
   }, {
     params: t.Object({ classroomId: uuid, requestId: uuid }),
     body: t.Union([
-      t.Object({ approve: t.Literal(true), rosterMatch: t.Nullable(t.Object({ id: uuid, email: t.Nullable(t.String({ maxLength: 254 })) })) }),
+      t.Object({ approve: t.Literal(true), identityConfirmed: t.Optional(t.Literal(true)), rosterMatch: t.Nullable(t.Object({ id: uuid, email: t.Nullable(t.String({ maxLength: 254 })) })) }),
       t.Object({ approve: t.Literal(false) }),
     ]),
   });

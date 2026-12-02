@@ -1,3 +1,5 @@
+import { studentIdPattern } from "../student-password";
+import type { StudentAuthMode } from "../classroom-entry";
 import { Elysia, t } from "elysia";
 import { rename, rm } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -9,8 +11,8 @@ import { bangkokToday, checkRequestOrigin, cleanText, normalizeEmail, studentEma
 import { uploadRoot, uploadThumbnailPath } from "../file-storage";
 
 async function ownedClass(actor: Actor, classroomId: string, includeArchived = false) {
-  const [room] = await sql<{ id: string; name: string; archived: boolean; isTest: boolean }[]>`
-    SELECT id, name, archived_at IS NOT NULL AS archived, is_test AS "isTest"
+  const [room] = await sql<{ id: string; name: string; archived: boolean; isTest: boolean; studentAuthMode: StudentAuthMode }[]>`
+    SELECT id, name, archived_at IS NOT NULL AS archived, is_test AS "isTest", student_auth_mode AS "studentAuthMode"
     FROM classroom.classrooms
     WHERE id = ${classroomId} AND owner_id = ${actor.id}
       AND (${includeArchived} OR archived_at IS NULL)
@@ -41,7 +43,7 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
   .get("/classrooms", async ({ request }) => {
     const actor = await requireActor(request);
     return sql`
-      SELECT c.id, c.name, c.created_at AS "createdAt", c.is_test AS "isTest",
+      SELECT c.id, c.name, c.created_at AS "createdAt", c.is_test AS "isTest", c.student_auth_mode AS "studentAuthMode",
         COUNT(s.id) FILTER (WHERE s.archived_at IS NULL)::int AS "studentCount"
       FROM classroom.classrooms c
       LEFT JOIN classroom.students s ON s.classroom_id = c.id
@@ -53,13 +55,16 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
     checkRequestOrigin(request);
     const actor = await requireActor(request);
     if (body.isTest && actor.role !== "owner") throw new HttpError(403, "เฉพาะผู้ดูแลบัญชีเท่านั้นที่สร้างห้องเรียนทดสอบได้");
+    const mode = body.studentAuthMode ?? "google";
+    if (body.isTest && mode === "password") throw new HttpError(422, "ห้องทดสอบใช้ลิงก์ทดสอบ");
     const name = cleanText(body.name, 100);
     const [room] = await sql`
-      INSERT INTO classroom.classrooms (owner_id, name, is_test)
-      VALUES (${actor.id}, ${name}, ${body.isTest ?? false}) RETURNING id, name, is_test AS "isTest", 0 AS "studentCount"
+      INSERT INTO classroom.classrooms (owner_id, name, is_test, student_auth_mode, registration_mode)
+      VALUES (${actor.id}, ${name}, ${body.isTest ?? false}, ${mode}, ${mode === "password" ? "paused" : "roster"})
+      RETURNING id, name, is_test AS "isTest", student_auth_mode AS "studentAuthMode", 0 AS "studentCount"
     `;
     return room;
-  }, { body: t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), isTest: t.Optional(t.Boolean()) }) })
+  }, { body: t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), isTest: t.Optional(t.Boolean()), studentAuthMode: t.Optional(t.Union([t.Literal("google"), t.Literal("password")])) }) })
   .patch("/classrooms/:classroomId", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
@@ -74,6 +79,10 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
         if (body.archived) {
           await tx`UPDATE classroom.attendance_presence SET active_view = NULL WHERE classroom_id = ${params.classroomId}`;
           if (room.isTest) await revokeClassroomTesters(tx, params.classroomId);
+          await tx`DELETE FROM classroom.student_sessions WHERE account_id IN
+            (SELECT id FROM classroom.student_accounts WHERE password_classroom_id = ${params.classroomId})`;
+          await tx`DELETE FROM classroom.student_password_reset_links WHERE account_id IN
+            (SELECT id FROM classroom.student_accounts WHERE password_classroom_id = ${params.classroomId})`;
         }
       });
     }
@@ -87,6 +96,8 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
         email, EXISTS (SELECT 1 FROM classroom.student_accounts a
           WHERE a.id = students.account_id AND a.google_subject IS NOT NULL) AS "googleLinked",
         registration_approved_email IS NOT NULL AS "registrationApproved",
+        EXISTS (SELECT 1 FROM classroom.student_accounts a WHERE a.id = students.account_id
+          AND a.password_classroom_id = students.classroom_id) AS "passwordReady",
         archived_at IS NOT NULL AS archived
       FROM classroom.students
       WHERE classroom_id = ${params.classroomId}
@@ -100,7 +111,7 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
     if (room.isTest) throw new HttpError(422, "ใช้เมนูเพิ่มนักเรียนทดสอบในห้องนี้");
     const name = cleanText(body.displayName, 120);
     const code = body.studentCode?.trim() || null;
-    const email = normalizeEmail(body.email) ?? studentEmailForCode(code);
+    const email = room.studentAuthMode === "password" ? null : normalizeEmail(body.email) ?? studentEmailForCode(code);
     if (code && code.length > 50) throw new HttpError(422, "รหัสนักเรียนยาวเกินไป");
     try {
       const [student] = await sql<{ id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email: string | null }[]>`
@@ -128,15 +139,20 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
     }
     try {
       await sql.begin(async (tx) => {
-        const [student] = await tx<{ studentCode: string | null; displayName: string; email: string | null; accountId: string | null }[]>`
-          SELECT student_code AS "studentCode", display_name AS "displayName", email, account_id AS "accountId"
-          FROM classroom.students WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId} FOR UPDATE
+        const [student] = await tx<{ studentCode: string | null; displayName: string; email: string | null; accountId: string | null; passwordRoom: boolean }[]>`
+          SELECT student_code AS "studentCode", s.display_name AS "displayName", s.email, s.account_id AS "accountId", c.student_auth_mode = 'password' AS "passwordRoom"
+          FROM classroom.students s JOIN classroom.classrooms c ON c.id = s.classroom_id
+          WHERE s.id = ${params.studentId} AND s.classroom_id = ${params.classroomId} FOR UPDATE OF s
         `;
         if (!student) throw new HttpError(404, "ไม่พบนักเรียนนี้");
         const nextCode = body.studentCode === undefined ? student.studentCode : body.studentCode.trim() || null;
-        const email = body.email !== undefined
+        const email = student.passwordRoom ? student.email : body.email !== undefined
           ? normalizeEmail(body.email) ?? studentEmailForCode(nextCode)
           : !student.email && body.studentCode !== undefined ? studentEmailForCode(nextCode) : student.email;
+        const passwordIdentityChanged = student.passwordRoom && nextCode !== student.studentCode;
+        if (passwordIdentityChanged && student.accountId && (!nextCode || !studentIdPattern.test(nextCode))) {
+          throw new HttpError(422, "บัญชีรหัสผ่านต้องมีรหัสนักเรียนเป็นตัวเลข");
+        }
         const name = body.displayName === undefined ? student.displayName : cleanText(body.displayName, 120);
         await tx`
           UPDATE classroom.students SET
@@ -150,7 +166,11 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
             archived_at = CASE WHEN ${body.archived !== undefined} THEN ${body.archived ? new Date() : null} ELSE archived_at END
           WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId}
         `;
-        if (body.archived) await tx`UPDATE classroom.attendance_presence SET active_view = NULL
+        if (student.passwordRoom && student.accountId && (body.archived || passwordIdentityChanged)) {
+          await tx`DELETE FROM classroom.student_sessions WHERE account_id = ${student.accountId}`;
+          await tx`DELETE FROM classroom.student_password_reset_links WHERE account_id = ${student.accountId}`;
+        }
+        if (body.archived || passwordIdentityChanged) await tx`UPDATE classroom.attendance_presence SET active_view = NULL
           WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         if (body.archived) {
           if (room.isTest && student.accountId) await revokeTestStudentAccess(tx, student.accountId);
@@ -173,8 +193,8 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
     try {
       await sql.begin(async (tx) => {
         await tx`SELECT pg_advisory_xact_lock(870010022)`;
-        const [student] = await tx<{ id: string; testerAccountId: string | null }[]>`
-          SELECT s.id, CASE WHEN c.is_test THEN s.account_id END AS "testerAccountId"
+        const [student] = await tx<{ id: string; scopedAccountId: string | null }[]>`
+          SELECT s.id, CASE WHEN c.is_test OR c.student_auth_mode = 'password' THEN s.account_id END AS "scopedAccountId"
           FROM classroom.students s JOIN classroom.classrooms c ON c.id = s.classroom_id
           WHERE s.id = ${params.studentId} AND s.classroom_id = ${params.classroomId} AND c.owner_id = ${actor.id}
           FOR UPDATE OF s
@@ -197,8 +217,9 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
         await tx`DELETE FROM classroom.gallery_tickets WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         await tx`DELETE FROM classroom.files WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         await tx`DELETE FROM classroom.students WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId}`;
-        if (student.testerAccountId) await tx`DELETE FROM classroom.student_accounts
-          WHERE id = ${student.testerAccountId} AND test_classroom_id = ${params.classroomId}`;
+        if (student.scopedAccountId) await tx`DELETE FROM classroom.student_accounts
+          WHERE id = ${student.scopedAccountId}
+            AND ${params.classroomId} IN (test_classroom_id, password_classroom_id)`;
       });
     } catch (error) {
       for (const file of staged) {

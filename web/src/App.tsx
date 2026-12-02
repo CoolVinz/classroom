@@ -4,10 +4,11 @@ import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, use
 import { api } from "./api";
 import { ClassroomWork } from "./ClassroomWork";
 import { StudentRosterImport } from "./StudentRosterImport";
-import { classroomEntryPath } from "../../src/classroom-entry";
+import { classroomEntryPath, type StudentAuthMode } from "../../src/classroom-entry";
 import { studentQuizPath } from "../../src/quiz-links";
 import { ClassroomQrButton } from "./ClassroomQrButton";
 import { ClassroomRegistration, ClassroomRegistrationQueue } from "./ClassroomRegistration";
+import { ClassroomPasswordReset, StudentPasswordResetLink } from "./ClassroomPassword";
 import { TestStudentAccess, TestStudentLogin } from "./TestStudentAccess";
 import { ClassroomEntryNotice, StudentPortal } from "./StudentPortal";
 import { ClassroomGroups } from "./ClassroomGroups";
@@ -31,9 +32,9 @@ const GalleryWorld = lazy(() => import("./GalleryWorld").then((module) => ({ def
 
 type TeacherUser = { id: string; username: string; displayName: string; role: "owner" | "teacher" };
 type User = TeacherUser | { id: string; username: string; displayName: string; role: "student"; isTester?: boolean };
-type Classroom = { id: string; name: string; studentCount: number; isTest: boolean };
+type Classroom = { id: string; name: string; studentCount: number; isTest: boolean; studentAuthMode?: StudentAuthMode };
 type Status = "present" | "absent" | "late" | "excused";
-type Student = { id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email?: string | null; googleLinked?: boolean; registrationApproved?: boolean; archived?: boolean; status?: Status | null; source?: "manual" | "automatic" | null; firstArrivalAt?: string | null; lastSeenAt?: string | null; visibleSeconds?: number | null; tracking?: boolean };
+type Student = { id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email?: string | null; googleLinked?: boolean; registrationApproved?: boolean; passwordReady?: boolean; archived?: boolean; status?: Status | null; source?: "manual" | "automatic" | null; firstArrivalAt?: string | null; lastSeenAt?: string | null; visibleSeconds?: number | null; tracking?: boolean };
 type AttendanceStudent = Omit<Student, "id"> & {
   studentId: string;
   arrivalSource: "browser" | "check-in" | "submission" | null;
@@ -79,7 +80,7 @@ function Login({ onLogin, studentOnly = false }: { onLogin: (user: User) => void
   }
   return <main className="login-page"><section className="login-card"><div className="brand-mark large"><StudioIcon name="mark"/></div><p className="eyebrow">จัดการชั้นเรียน</p><h1>ยินดีต้อนรับกลับ</h1><p className="muted">เลือกประเภทบัญชีเพื่อเข้าสู่ระบบ</p>
     {!studentOnly && <div className="login-mode"><button type="button" className={mode === "teacher" ? "selected" : ""} onClick={() => { setMode("teacher"); setError(""); }}>คุณครู</button><button type="button" className={mode === "student" ? "selected" : ""} onClick={() => { setMode("student"); setError(""); }}>นักเรียน</button></div>}
-    {mode === "teacher" ? <form className="form-stack login-form" onSubmit={submit}><label>ชื่อผู้ใช้<input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></label><label>รหัสผ่าน<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>{error && <p className="form-error" role="alert">{error}</p>}<Button disabled={busy}>{busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}</Button></form> : <div className="google-login">{error && <p className="form-error" role="alert">{error}</p>}{googleConfigFailed ? <p className="muted" role="alert">โหลดการตั้งค่า Google ไม่สำเร็จ กรุณาลองใหม่</p> : !googleConfig ? <p className="muted">กำลังโหลด Google Sign-In…</p> : !googleConfig.enabled ? <p className="muted">Google Sign-In ยังไม่ได้ตั้งค่า กรุณาติดต่อครู</p> : <><div id="g_id_onload" data-client_id={googleConfig.clientId!} data-login_uri={googleConfig.loginUri} data-ux_mode="redirect" data-hd={googleConfig.domain} data-state={studentOnly ? window.location.pathname : "/"}/><div className="g_id_signin" data-type="standard" data-size="large" data-theme="outline" data-text="signin_with" data-shape="rectangular" data-width="320"/></>}</div>}
+    {mode === "teacher" ? <form className="form-stack login-form" onSubmit={submit}><label>ชื่อผู้ใช้<input autoComplete="username" value={username} onChange={(e) => setUsername(e.target.value)} required /></label><label>รหัสผ่าน<input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required /></label>{error && <p className="form-error" role="alert">{error}</p>}<Button disabled={busy}>{busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}</Button></form> : <div className="google-login"><p className="muted">หากห้องเรียนใช้รหัสนักเรียนและรหัสผ่าน ให้เปิดลิงก์หรือ QR ของห้องเรียน</p>{error && <p className="form-error" role="alert">{error}</p>}{googleConfigFailed ? <p className="muted" role="alert">โหลดการตั้งค่า Google ไม่สำเร็จ กรุณาลองใหม่</p> : !googleConfig ? <p className="muted">กำลังโหลด Google Sign-In…</p> : !googleConfig.enabled ? <p className="muted">Google Sign-In ยังไม่ได้ตั้งค่า กรุณาติดต่อครู</p> : <><div id="g_id_onload" data-client_id={googleConfig.clientId!} data-login_uri={googleConfig.loginUri} data-ux_mode="redirect" data-hd={googleConfig.domain} data-state={studentOnly ? window.location.pathname : "/"}/><div className="g_id_signin" data-type="standard" data-size="large" data-theme="outline" data-text="signin_with" data-shape="rectangular" data-width="320"/></>}</div>}
     {mode === "teacher" && <p className="login-footer">พื้นที่ทำงานสำหรับคุณครูและผู้ดูแล</p>}
   </section></main>;
 }
@@ -101,9 +102,9 @@ function App() {
   useEffect(() => { api<{ user: User | null }>("/auth/me").then((result) => setUser(result.user)).catch(() => {}).finally(() => setReady(true)); }, []);
   useEffect(() => { const update = () => setPathname(window.location.pathname); window.addEventListener("popstate", update); return () => window.removeEventListener("popstate", update); }, []);
   useEffect(() => { if (user && user.role !== "student") void refresh(); }, [user, refresh]);
-  async function createRoom(name: string, isTest = false) {
+  async function createRoom(name: string, isTest = false, studentAuthMode: StudentAuthMode = "google") {
     setBusy(true); setError("");
-    try { const room = await api<Classroom>("/classrooms", { method: "POST", body: JSON.stringify({ name, isTest }) }); setView("classes"); openClass(room); await refresh(); }
+    try { const room = await api<Classroom>("/classrooms", { method: "POST", body: JSON.stringify({ name, isTest, studentAuthMode }) }); setView("classes"); openClass(room); await refresh(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : "สร้างห้องเรียนไม่สำเร็จ"); throw reason; }
     finally { setBusy(false); }
   }
@@ -131,6 +132,7 @@ function App() {
   }
   async function logout() { if (!confirmLessonLeave()) return; try { await api("/auth/logout", { method: "POST" }); } catch { /* Clear the local view even when the network is unavailable. */ } setUser(null); setSelected(null); setLearningEditor(null); setView("home"); }
   if (!ready) return <div className="loading"><span className="spinner" />กำลังเปิดห้องเรียนของคุณ…</div>;
+  if (pathname === "/student/password-setup") return <ClassroomPasswordReset/>;
   if (pathname === "/tester") return <TestStudentLogin signedIn={!!user}/>;
   const lessonMatch = pathname.match(/^\/lessons\/([0-9a-f-]{36})(?:\/classrooms\/([0-9a-f-]{36}))?\/?$/i);
   const worksheetMatch = pathname.match(/^\/worksheets\/([0-9a-f-]{36})\/?$/i);
@@ -189,13 +191,18 @@ function Stat({ title, value, note, icon, tone }: { title: string; value: number
 function RoomCard({ room, index, open }: { room: Classroom; index: number; open: (room: Classroom) => void }) {
   return <button className={"room-card room-tone-" + (index % 3)} onClick={() => open(room)}><span className="room-letter"><StudioIcon name="classes"/></span><span><strong>{room.name}</strong><small>{room.isTest ? "ห้องเรียนทดสอบ · " : ""}{room.studentCount} นักเรียน</small></span><b>↗</b></button>;
 }
-function NewRoomModal({ close, create, busy, onError, isTest = false }: { close: () => void; create: (name: string, isTest?: boolean) => Promise<void>; busy: boolean; onError: (message: string) => void; isTest?: boolean }) {
+function NewRoomModal({ close, create, busy, onError, isTest = false }: { close: () => void; create: (name: string, isTest?: boolean, studentAuthMode?: StudentAuthMode) => Promise<void>; busy: boolean; onError: (message: string) => void; isTest?: boolean }) {
   const [name, setName] = useState("");
+  const [studentAuthMode, setStudentAuthMode] = useState<StudentAuthMode>("google");
   const title = isTest ? "สร้างห้องเรียนทดสอบ" : "สร้างห้องเรียน";
-  async function submit(event: FormEvent) { event.preventDefault(); try { await create(name, isTest); close(); } catch (reason) { onError(reason instanceof Error ? reason.message : "สร้างห้องเรียนไม่สำเร็จ"); } }
-  return <div className="modal-scrim" onMouseDown={(event) => event.target === event.currentTarget && close()}><section className="modal" role="dialog" aria-modal="true" aria-label={title}><header><h2>{title}</h2><button className="icon-button" onClick={close} aria-label="ปิด">×</button></header><form className="form-stack" onSubmit={submit}><label>ชื่อห้องเรียน<input autoFocus placeholder={isTest ? "เช่น ห้องทดสอบของฉัน" : "เช่น ป.4/1"} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} required /></label><div className="modal-actions"><Button type="button" tone="quiet" onClick={close}>ยกเลิก</Button><Button disabled={busy || !name.trim()}>บันทึกห้องเรียน</Button></div></form></section></div>;
+  async function submit(event: FormEvent) { event.preventDefault(); try { await create(name, isTest, studentAuthMode); close(); } catch (reason) { onError(reason instanceof Error ? reason.message : "สร้างห้องเรียนไม่สำเร็จ"); } }
+  return <div className="modal-scrim" onMouseDown={(event) => event.target === event.currentTarget && close()}><section className="modal" role="dialog" aria-modal="true" aria-label={title}><header><h2>{title}</h2><button className="icon-button" onClick={close} aria-label="ปิด">×</button></header><form className="form-stack" onSubmit={submit}><label>ชื่อห้องเรียน<input autoFocus placeholder={isTest ? "เช่น ห้องทดสอบของฉัน" : "เช่น ป.4/1"} maxLength={100} value={name} onChange={(e) => setName(e.target.value)} required /></label>{!isTest && <label>วิธีเข้าสู่ระบบของนักเรียน
+    <select value={studentAuthMode} onChange={(event) => setStudentAuthMode(event.target.value as StudentAuthMode)}>
+      <option value="google">บัญชี Google โรงเรียน</option><option value="password">รหัสนักเรียนและรหัสผ่าน</option>
+    </select>
+  </label>}<div className="modal-actions"><Button type="button" tone="quiet" onClick={close}>ยกเลิก</Button><Button disabled={busy || !name.trim()}>บันทึกห้องเรียน</Button></div></form></section></div>;
 }
-function Dashboard({ user, rooms, stats, create, open, browse, busy }: { user: User; rooms: Classroom[]; stats: Record<string, number | string> | null; create: (name: string) => Promise<void>; open: (room: Classroom) => void; browse: () => void; busy: boolean }) {
+function Dashboard({ user, rooms, stats, create, open, browse, busy }: { user: User; rooms: Classroom[]; stats: Record<string, number | string> | null; create: (name: string, isTest?: boolean, studentAuthMode?: StudentAuthMode) => Promise<void>; open: (room: Classroom) => void; browse: () => void; busy: boolean }) {
   const [showNew, setShowNew] = useState(false); const [error, setError] = useState("");
   return <><PageHeading eyebrow={showDate(today)} title={"สวัสดี " + user.displayName} detail="ดูภาพรวมและบันทึกการเข้าเรียนของวันนี้" action={<Button onClick={() => setShowNew(true)}>＋ สร้างห้องเรียน</Button>} />{error && <div className="notice">{error}</div>}
     <div className="stats-grid"><Stat title="ห้องเรียน" value={stats?.classrooms ?? "—"} note="ห้องที่กำลังดูแล" icon="▦" tone="teal"/><Stat title="นักเรียน" value={stats?.students ?? "—"} note="ในห้องเรียนของคุณ" icon="♙" tone="blue"/><Stat title="มาเรียนวันนี้" value={stats?.present ?? "—"} note="บันทึกแล้ว" icon="✓" tone="green"/><Stat title="ขาดวันนี้" value={stats?.absent ?? "—"} note="บันทึกแล้ว" icon="–" tone="amber"/></div>
@@ -205,7 +212,7 @@ function Dashboard({ user, rooms, stats, create, open, browse, busy }: { user: U
 }
 
 function ClassList({ rooms, create, open, busy, onError, allowTest }: {
-  rooms: Classroom[]; create: (name: string, isTest?: boolean) => Promise<void>;
+  rooms: Classroom[]; create: (name: string, isTest?: boolean, studentAuthMode?: StudentAuthMode) => Promise<void>;
   open: (room: Classroom) => void; busy: boolean; onError: (message: string) => void; allowTest: boolean;
 }) {
   const [newRoom, setNewRoom] = useState<"regular" | "test" | null>(null);
@@ -249,7 +256,7 @@ function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError, 
   const [name, setName] = useState(room.name); const [editing, setEditing] = useState(false);
   async function archive() { if (!window.confirm("เก็บห้องเรียนนี้เข้าคลังหรือไม่? ประวัติและรายชื่อจะยังอยู่")) return; try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ archived: true }) }); await refresh(); back(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เก็บห้องเรียนไม่สำเร็จ"); } }
   async function rename(event: FormEvent) { event.preventDefault(); try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ name }) }); setEditing(false); await refresh(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เปลี่ยนชื่อไม่สำเร็จ"); } }
-  return <><button className="back-link" onClick={back}>‹ ห้องเรียนทั้งหมด</button><div className="room-detail-heading"><div className="room-emblem">{room.name.slice(0, 1)}</div><div className="room-detail-copy"><p className="eyebrow">{room.isTest ? "ห้องเรียนทดสอบ" : "พื้นที่ดูแลของคุณ"}</p>{editing ? <form className="rename-form" onSubmit={rename}><input value={name} onChange={(e) => setName(e.target.value)} autoFocus/><Button>บันทึก</Button><Button tone="quiet" type="button" onClick={() => setEditing(false)}>ยกเลิก</Button></form> : <><h1>{room.name}</h1><p className="muted">{room.studentCount} นักเรียน</p></>}</div><div className="room-detail-actions">{!room.isTest && <ClassroomQrButton classroomId={room.id} name={room.name} />}<button className="text-button" onClick={() => setEditing(true)}>เปลี่ยนชื่อ</button><Button tone="quiet" onClick={archive}>เก็บห้องเรียน</Button></div></div>
+  return <><button className="back-link" onClick={back}>‹ ห้องเรียนทั้งหมด</button><div className="room-detail-heading"><div className="room-emblem">{room.name.slice(0, 1)}</div><div className="room-detail-copy"><p className="eyebrow">{room.isTest ? "ห้องเรียนทดสอบ" : "พื้นที่ดูแลของคุณ"}</p>{editing ? <form className="rename-form" onSubmit={rename}><input value={name} onChange={(e) => setName(e.target.value)} autoFocus/><Button>บันทึก</Button><Button tone="quiet" type="button" onClick={() => setEditing(false)}>ยกเลิก</Button></form> : <><h1>{room.name}</h1><p className="muted">{room.studentCount} นักเรียน</p></>}</div><div className="room-detail-actions">{!room.isTest && <ClassroomQrButton classroomId={room.id} name={room.name} passwordMode={room.studentAuthMode === "password"} />}<button className="text-button" onClick={() => setEditing(true)}>เปลี่ยนชื่อ</button><Button tone="quiet" onClick={archive}>เก็บห้องเรียน</Button></div></div>
     <ClassNavigation tab={tab} select={(next) => { if (next === "world") onOpenWorld(); setTab(next); }}/>{tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "random" && <Suspense fallback={<p className="inline-loading">กำลังเปิดตัวสุ่ม…</p>}><RandomPicker key={room.id} classroomId={room.id} classroomName={room.name} teacherId={user.id}/></Suspense>}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "learning" && <ClassroomLearning classroomId={room.id} openItem={openLearning} openLive={openLive}/> }{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
 }
 
@@ -315,6 +322,7 @@ function Attendance({ room, onError }: { room: Classroom; onError: (message: str
 }
 
 function Roster({ room, refresh, onError }: { room: Classroom; refresh: () => Promise<void>; onError: (message: string) => void }) {
+  const passwordMode = room.studentAuthMode === "password";
   const [students, setStudents] = useState<Student[]>([]); const [name, setName] = useState(""); const [code, setCode] = useState(""); const [number, setNumber] = useState(""); const [email, setEmail] = useState(""); const [saving, setSaving] = useState(false);
   const [editId, setEditId] = useState(""); const [editName, setEditName] = useState(""); const [editCode, setEditCode] = useState(""); const [editNumber, setEditNumber] = useState(""); const [editEmail, setEditEmail] = useState("");
   const load = useCallback(async () => { try { setStudents(await api<Student[]>("/classrooms/" + room.id + "/students")); } catch (reason) { onError(reason instanceof Error ? reason.message : "โหลดรายชื่อไม่สำเร็จ"); } }, [room.id, onError]);
@@ -352,18 +360,18 @@ function Roster({ room, refresh, onError }: { room: Classroom; refresh: () => Pr
         <label>เลขที่ <small>(ไม่บังคับ)</small><input type="number" min={1} max={2147483647} step={1} value={number} onChange={(e) => setNumber(e.target.value)}/></label>
         {!room.isTest && <>
           <label>รหัสนักเรียน <small>(ไม่บังคับ)</small><input placeholder="เช่น 64001" value={code} onChange={(e) => setCode(e.target.value)} maxLength={50}/></label>
-          <label>อีเมล <small>(ถ้าว่างและรหัสเป็นตัวเลข ระบบจะสร้าง @banjan.ac.th)</small><input type="email" value={email} onChange={(e) => setEmail(e.target.value)}/></label>
+          {!passwordMode && <label>อีเมล <small>(ถ้าว่างและรหัสเป็นตัวเลข ระบบจะสร้าง @banjan.ac.th)</small><input type="email" value={email} onChange={(e) => setEmail(e.target.value)}/></label>}
         </>}
         <Button disabled={saving || !name.trim()}>{room.isTest ? "＋ เพิ่มนักเรียนทดสอบ" : "＋ เพิ่มรายชื่อ"}</Button>
       </form>
       {students.length ? <div className="table-scroll"><table className="data-table">
-        <thead><tr><th>เลขที่</th><th>นักเรียน</th>{!room.isTest && <><th>รหัสนักเรียน</th><th>อีเมล</th></>}<th>สถานะ</th><th></th></tr></thead>
+        <thead><tr><th>เลขที่</th><th>นักเรียน</th>{!room.isTest && <><th>รหัสนักเรียน</th>{!passwordMode && <th>อีเมล</th>}</>}<th>สถานะ</th><th></th></tr></thead>
         <tbody>{students.map((student) => <tr key={student.id} className={student.archived ? "archived-row" : ""}>{editId === student.id ? <>
           <td><input className="table-input" type="number" min={1} max={2147483647} step={1} value={editNumber} onChange={(e) => setEditNumber(e.target.value)}/></td>
           <td><input className="table-input" value={editName} onChange={(e) => setEditName(e.target.value)}/></td>
           {!room.isTest && <>
             <td><input className="table-input" value={editCode} onChange={(e) => setEditCode(e.target.value)}/></td>
-            <td><input className="table-input" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)}/></td>
+            {!passwordMode && <td><input className="table-input" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)}/></td>}
           </>}
           <td>{student.archived ? "เก็บแล้ว" : "กำลังเรียน"}</td>
           <td className="row-actions">
@@ -375,14 +383,16 @@ function Roster({ room, refresh, onError }: { room: Classroom; refresh: () => Pr
           </td>
         </> : <>
           <td>{student.studentNumber ?? "—"}</td><td><strong>{student.displayName}</strong></td>
-          {!room.isTest && <><td>{student.studentCode || "—"}</td><td>{student.email || "—"}</td></>}
+          {!room.isTest && <><td>{student.studentCode || "—"}</td>{!passwordMode && <td>{student.email || "—"}</td>}</>}
           <td><span className={"student-state " + (student.archived ? "inactive" : "")}>
-            {student.archived ? "เก็บแล้ว" : room.isTest ? "บัญชีทดสอบ" : student.googleLinked ? "Google เชื่อมแล้ว" : student.registrationApproved ? "อนุมัติแล้ว · รอเข้าสู่ระบบ" : student.email ? "ยังไม่เคยเข้าสู่ระบบ" : "ต้องเพิ่มอีเมล"}
+            {student.archived ? "เก็บแล้ว" : room.isTest ? "บัญชีทดสอบ" : passwordMode ? student.passwordReady ? "บัญชีรหัสผ่านพร้อมใช้งาน" : "รอสมัครผ่านลิงก์ห้องเรียน" : student.googleLinked ? "Google เชื่อมแล้ว" : student.registrationApproved ? "อนุมัติแล้ว · รอเข้าสู่ระบบ" : student.email ? "ยังไม่เคยเข้าสู่ระบบ" : "ต้องเพิ่มอีเมล"}
           </span></td>
           <td className="row-actions">
             <button className="text-button" onClick={() => { setEditId(student.id); setEditName(student.displayName); setEditCode(student.studentCode ?? ""); setEditNumber(student.studentNumber === null ? "" : String(student.studentNumber)); setEditEmail(student.email ?? ""); }}>แก้ไข</button>
             <button className="text-button subdued" onClick={() => void update(student, { archived: !student.archived })}>{student.archived ? "นำกลับมา" : "เก็บรายชื่อ"}</button>
             <button className="text-button danger" onClick={() => void remove(student)}>ลบนักเรียนถาวร</button>
+            {passwordMode && student.passwordReady && !student.archived && <StudentPasswordResetLink
+              classroomId={room.id} studentId={student.id} name={student.displayName} onError={onError}/>}
             {room.isTest && !student.archived && <TestStudentAccess classroomId={room.id} studentId={student.id} name={student.displayName} onError={onError}/>}
           </td>
         </>}</tr>)}</tbody>

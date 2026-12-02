@@ -78,7 +78,8 @@ export async function readStudentActor(request: Request, db: postgres.ISql = sql
   if (!token || token.length > 128) return null;
 
   const [row] = await db<StudentActor[]>`
-    SELECT a.id, COALESCE(a.email, 'นักเรียนทดสอบ') AS username,
+    SELECT a.id, COALESCE(a.email, (SELECT s.student_code FROM classroom.students s
+      WHERE s.account_id = a.id AND s.classroom_id = a.password_classroom_id), 'นักเรียนทดสอบ') AS username,
       COALESCE((SELECT s.display_name FROM classroom.students s
         JOIN classroom.classrooms c ON c.id = s.classroom_id
         WHERE s.account_id = a.id AND s.archived_at IS NULL AND c.archived_at IS NULL
