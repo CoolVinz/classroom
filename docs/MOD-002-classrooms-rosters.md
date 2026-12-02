@@ -10,7 +10,9 @@ Let an authenticated teacher create and manage their own classrooms and student 
 
 ## Workflows
 
-- Create a named classroom, rename it, or archive it. Use **แสดง QR เข้าห้องเรียน** in the classroom header to project or copy its entry link. The link opens student Google sign-in and selects the classroom after an active roster membership is confirmed.
+- Create a named classroom, rename it, or archive it. Use **แสดง QR เข้าห้องเรียน** in the classroom header to project or copy its entry link. The link opens the classroom entry page and selects the classroom once an active roster membership is confirmed.
+- In **รายชื่อนักเรียน → คำขอเข้าห้องเรียน**, open applications to let students send their names and numeric school IDs from the same link or QR before signing in. A teacher can pause intake and still review pending requests. Students use school Google sign-in after approval.
+- Approval retains an existing roster row, including any school email already saved. A new row uses the submitted name and the school email derived from the ID. Approval fills a blank school email and preserves leading zeros. Conflicts require a roster correction. If the row is archived, restore it before approval. Rejected students can send a new request.
 - The Owner can create a labeled **ห้องเรียนทดสอบ** and add dummy students with a name and optional classroom number. Issue one-time links from the test roster and open them in Incognito. Test accounts use the normal student features in their own test room. Test rooms have their own grades and attendance and are excluded from the regular dashboard totals and attendance report picker.
 - Add a student with a required name and optional classroom number, school ID, and email. Import XLSX/UTF-8 CSV files or copied Google Sheets/Excel cells; map a number column and optional email/prefix columns. Split first and last names are combined, including a nonblank prefix. Numeric school IDs generate `<ID>@banjan.ac.th`, preserving leading zeroes.
 - Imports can use a header row or manually mapped columns without one; headerless mode includes the first student row. Preview additions, number-only updates, skipped records, and errors before sending confirmed rows to the API. Inputs are limited to 5 MiB and 1,000 students. Existing IDs keep all details; an active row without a number may receive one, while archived rows and already numbered rows are skipped.
@@ -19,7 +21,7 @@ Let an authenticated teacher create and manage their own classrooms and student 
 - Teachers create named groups, move students, preview a balanced random split, and apply it only if the set revision and roster snapshot still match. Sets move through private draft, open, locked, and archived states; teachers can edit locked sets and reopen them.
 - In **สุ่มนักเรียนและกลุ่ม**, draw individuals, teams from a saved set, or temporary teams. Temporary teams can be drawn in batches by size or balanced across everyone remaining. Choose a name wheel, avatar shuffle, avatar race, or mystery boxes. The picker can run fullscreen with optional motion. Each classroom and mode keeps its own no-repeat history on the teacher’s browser. Undo restores one batch and Reset restores the selected pool. Temporary teams exist only in the picker.
 - Students see only open or locked sets. In an open set they can create a group (joining it), join or switch groups, or leave. Capacity is checked transactionally. Archiving a student removes their group membership; restoring leaves them unassigned.
-- A verified student Google email links matching active roster rows across classrooms on sign-in or on refreshing the student home. Teachers can edit a roster email when it is missing or incorrect. Students can view all linked classrooms and filter assignments by classroom.
+- A verified student Google email links matching active roster rows on sign-in or refresh. Once registration is enabled in a classroom, new links also require approval for that row and email. Existing linked students keep access. Pending applications do not appear in the roster.
 
 ## Business rules
 
@@ -42,12 +44,13 @@ Let an authenticated teacher create and manage their own classrooms and student 
 ```text
 UI: web/src/App.tsx (ClassList, ClassDetail tabs, Roster); web/src/ClassroomGroups.tsx (teacher group sets); web/src/StudentGroups.tsx (student self-management)
 API and ownership: src/routes/classrooms.ts (roster); src/routes/group-sets.ts (teacher/student groups and transactional capacity)
+Self-registration: web/src/ClassroomRegistration.tsx, src/routes/classroom-registration.ts, src/db/migrations/042_classroom_registration.sql
 Classroom random picker and draw rules: web/src/RandomPicker.tsx, src/random-picker.ts
 Import preview, header/headerless mapping, and number-only reimport: web/src/StudentRosterImport.tsx, web/src/roster-import.ts
 Import API: src/routes/coursework.ts
 Auth and owner scope: src/auth/session.ts
 Database: src/db/migrations/001_initial.sql (classrooms, students), src/db/migrations/003_student_submissions.sql (email/account links), src/db/migrations/004_google_student_auth.sql (numeric-ID email backfill), src/db/migrations/005_classroom_student_numbers.sql (class number and active uniqueness), src/db/migrations/022_classroom_group_sets.sql
-Tests: web/src/roster-import.test.ts, src/group-allocation.test.ts, src/student-workflow.test.ts (optional PostgreSQL integration)
+Tests: web/src/roster-import.test.ts, src/group-allocation.test.ts, src/student-workflow.test.ts, src/classroom-registration.integration.ts
 ```
 
 ## Technical debt and warnings

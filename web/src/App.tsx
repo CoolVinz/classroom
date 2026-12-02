@@ -7,6 +7,7 @@ import { StudentRosterImport } from "./StudentRosterImport";
 import { classroomEntryPath } from "../../src/classroom-entry";
 import { studentQuizPath } from "../../src/quiz-links";
 import { ClassroomQrButton } from "./ClassroomQrButton";
+import { ClassroomRegistration, ClassroomRegistrationQueue } from "./ClassroomRegistration";
 import { TestStudentAccess, TestStudentLogin } from "./TestStudentAccess";
 import { ClassroomEntryNotice, StudentPortal } from "./StudentPortal";
 import { ClassroomGroups } from "./ClassroomGroups";
@@ -32,7 +33,7 @@ type TeacherUser = { id: string; username: string; displayName: string; role: "o
 type User = TeacherUser | { id: string; username: string; displayName: string; role: "student"; isTester?: boolean };
 type Classroom = { id: string; name: string; studentCount: number; isTest: boolean };
 type Status = "present" | "absent" | "late" | "excused";
-type Student = { id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email?: string | null; googleLinked?: boolean; archived?: boolean; status?: Status | null; source?: "manual" | "automatic" | null; firstArrivalAt?: string | null; lastSeenAt?: string | null; visibleSeconds?: number | null; tracking?: boolean };
+type Student = { id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email?: string | null; googleLinked?: boolean; registrationApproved?: boolean; archived?: boolean; status?: Status | null; source?: "manual" | "automatic" | null; firstArrivalAt?: string | null; lastSeenAt?: string | null; visibleSeconds?: number | null; tracking?: boolean };
 type AttendanceStudent = Omit<Student, "id"> & {
   studentId: string;
   arrivalSource: "browser" | "check-in" | "submission" | null;
@@ -137,9 +138,12 @@ function App() {
   if (/^\/classrooms\/[^/]*\/join\/?$/i.test(pathname)) {
     const classroomId = pathname.match(classroomEntryPath)?.[1]?.toLowerCase();
     if (!classroomId) return <ClassroomEntryNotice />;
+    const fallback = <ClassroomEntryNotice />;
     return user?.role === "student"
-      ? <StudentPortal key={classroomId} user={user} initialClassroomId={classroomId} logout={() => void logout()} openWorld={openWorld} />
-      : studentLogin;
+      ? <StudentPortal key={classroomId} user={user} initialClassroomId={classroomId} logout={() => void logout()} openWorld={openWorld}
+          enrollment={user.isTester ? undefined : (retry) =>
+            <ClassroomRegistration classroomId={classroomId} retryAccess={retry} fallback={<ClassroomEntryNotice retry={retry}/>}/>} />
+      : <ClassroomRegistration key={classroomId} classroomId={classroomId} login={studentLogin} fallback={fallback}/>;
   }
   if (lessonMatch) return <PublicLessonPage key={pathname} id={lessonMatch[1]} classroomId={lessonMatch[2]} studentId={user?.role === "student" ? user.id : undefined} login={studentLogin} />;
   if (worksheetMatch) return user?.role === "student" ? <main className="public-lesson-page"><div className="public-lesson-brand"><a href="/">ห้องเรียน</a></div><StudentAttendance /><WorksheetActivity key={worksheetMatch[1]} roundId={worksheetMatch[1]} /></main> : studentLogin;
@@ -336,6 +340,7 @@ function Roster({ room, refresh, onError }: { room: Classroom; refresh: () => Pr
     } catch (reason) { onError(reason instanceof Error ? reason.message : "ลบนักเรียนไม่สำเร็จ"); }
   }
   return <>
+    {!room.isTest && <ClassroomRegistrationQueue classroomId={room.id} onApproved={async () => { await load(); await refresh(); }}/> }
     <section className="panel">
       <header className="panel-heading compact"><div>
         <p className="eyebrow">รายชื่อห้องเรียน</p>
@@ -372,7 +377,7 @@ function Roster({ room, refresh, onError }: { room: Classroom; refresh: () => Pr
           <td>{student.studentNumber ?? "—"}</td><td><strong>{student.displayName}</strong></td>
           {!room.isTest && <><td>{student.studentCode || "—"}</td><td>{student.email || "—"}</td></>}
           <td><span className={"student-state " + (student.archived ? "inactive" : "")}>
-            {student.archived ? "เก็บแล้ว" : room.isTest ? "บัญชีทดสอบ" : student.googleLinked ? "Google เชื่อมแล้ว" : student.email ? "ยังไม่เคยเข้าสู่ระบบ" : "ต้องเพิ่มอีเมล"}
+            {student.archived ? "เก็บแล้ว" : room.isTest ? "บัญชีทดสอบ" : student.googleLinked ? "Google เชื่อมแล้ว" : student.registrationApproved ? "อนุมัติแล้ว · รอเข้าสู่ระบบ" : student.email ? "ยังไม่เคยเข้าสู่ระบบ" : "ต้องเพิ่มอีเมล"}
           </span></td>
           <td className="row-actions">
             <button className="text-button" onClick={() => { setEditId(student.id); setEditName(student.displayName); setEditCode(student.studentCode ?? ""); setEditNumber(student.studentNumber === null ? "" : String(student.studentNumber)); setEditEmail(student.email ?? ""); }}>แก้ไข</button>

@@ -1,0 +1,16 @@
+.classroom-registration { max-width: 560px; }
+.classroom-registration h1, .registration-requests strong { overflow-wrap: anywhere; }
+.registration-form { margin-block: 1.25rem; }
+.registration-access, .registration-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+.registration-access { border-top: 1px solid var(--line); padding-block-start: 1rem; }
+.registration-sent { background: var(--mint); padding: .8rem 1rem; border-radius: 8px; }
+.registration-back { padding: 1rem; }
+.registration-queue { margin-block-end: 1rem; }
+.registration-queue-body { padding: 0 clamp(1rem, 3vw, 1.5rem) 1rem; }
+.registration-queue-body > p:last-child { margin-bottom: 0; }
+.registration-requests { list-style: none; padding: 0; margin: 0; }
+.registration-requests > li {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .8rem;
+  border-top: 1px solid var(--line); padding-block: .9rem;
+}
+.registration-requests p { font-size: .85rem; margin: .2rem 0 0; overflow-wrap: anywhere; }

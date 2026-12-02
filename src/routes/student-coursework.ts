@@ -1,3 +1,4 @@
+import { linkApprovedRosterRows, rosterRoomsForEmail } from "../roster-linking";
 import { lockAttendanceDay, recordArrival } from "../attendance-arrival";
 import { wioSketchMediaType, type WioLabId } from "../wio-labs";
 import { teachableImageMediaType } from "../teachable-image";
@@ -36,17 +37,8 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         WHERE id = ${actor.id} AND google_subject IS NOT NULL AND test_classroom_id IS NULL FOR NO KEY UPDATE
       `;
       if (account?.email.endsWith(`@${googleWorkspaceDomain()}`)) {
-        await tx`
-          UPDATE classroom.students AS candidate SET account_id = ${actor.id}
-          FROM classroom.classrooms AS c
-          WHERE candidate.classroom_id = c.id AND c.archived_at IS NULL AND NOT c.is_test
-            AND candidate.archived_at IS NULL AND candidate.account_id IS NULL
-            AND candidate.email = ${account.email}
-            AND NOT EXISTS (
-              SELECT 1 FROM classroom.students AS linked
-              WHERE linked.classroom_id = c.id AND linked.account_id = ${actor.id}
-            )
-        `;
+        const rooms = await rosterRoomsForEmail(tx, account.email);
+        await linkApprovedRosterRows(tx, actor.id, account.email, rooms);
       }
       return tx`
         SELECT c.id AS "classroomId", c.name AS "classroomName"

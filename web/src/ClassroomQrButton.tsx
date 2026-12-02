@@ -26,7 +26,7 @@ export function ClassroomQrButton({ classroomId, name }: { classroomId: string; 
     }}>แสดง QR เข้าห้องเรียน</button>
     <dialog className="classroom-qr-dialog" ref={dialog} aria-labelledby={titleId} onClose={() => setOpen(false)}>
       <h2 id={titleId}>{name}</h2>
-      <p className="muted">ใช้กล้องมือถือสแกน QR แล้วเข้าสู่ระบบด้วยบัญชี Google ของโรงเรียน</p>
+      <p className="muted">สแกน QR เพื่อสมัครหรือเข้าห้องเรียนด้วยบัญชี Google ของโรงเรียน</p>
       <div className="classroom-qr-image">
         {open && <Suspense fallback={<p role="status">กำลังสร้าง QR…</p>}>
           <QrCode value={url} size={440} level="M" marginSize={4} bgColor="#ffffff" fgColor="#000000"

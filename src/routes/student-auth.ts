@@ -1,3 +1,4 @@
+import { linkApprovedRosterRows, rosterRoomsForEmail } from "../roster-linking";
 import { classroomEntryPath } from "../classroom-entry";
 import { studentQuizPath } from "../quiz-links";
 import { timingSafeEqual } from "node:crypto";
@@ -81,10 +82,12 @@ export const studentAuthRoutes = new Elysia({ prefix: "/api/auth/student" })
         if (bySubject && byEmail && bySubject.id !== byEmail.id) throw new HttpError(409, "Google identity conflict");
         let account = bySubject ?? byEmail;
         if (account?.googleSubject && account.googleSubject !== payload!.sub) throw new HttpError(409, "Google identity conflict");
+        const rooms = await rosterRoomsForEmail(tx, email);
         const matches = await tx<{ id: string; accountId: string | null }[]>`
           SELECT s.id, s.account_id AS "accountId"
           FROM classroom.students s JOIN classroom.classrooms c ON c.id = s.classroom_id
-          WHERE s.email = ${email} AND s.archived_at IS NULL AND c.archived_at IS NULL AND NOT c.is_test
+          WHERE s.email = ${email} AND s.archived_at IS NULL AND c.id = ANY(${rooms}::uuid[])
+            AND (c.registration_mode = 'roster' OR s.registration_approved_email = ${email})
           FOR UPDATE OF s
         `;
         if (matches.some((student) => student.accountId && student.accountId !== account?.id)) {
@@ -100,11 +103,7 @@ export const studentAuthRoutes = new Elysia({ prefix: "/api/auth/student" })
         } else {
           await tx`UPDATE classroom.student_accounts SET email = ${email}, google_subject = ${payload!.sub} WHERE id = ${account.id}`;
         }
-        await tx`
-          UPDATE classroom.students SET account_id = ${account.id}
-          WHERE email = ${email} AND account_id IS NULL AND archived_at IS NULL
-            AND classroom_id IN (SELECT id FROM classroom.classrooms WHERE archived_at IS NULL AND NOT is_test)
-        `;
+        await linkApprovedRosterRows(tx, account.id, email, rooms);
         const [membership] = await tx<{ displayName: string }[]>`
           SELECT s.display_name AS "displayName" FROM classroom.students s
           JOIN classroom.classrooms c ON c.id = s.classroom_id

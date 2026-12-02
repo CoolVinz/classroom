@@ -4,6 +4,7 @@ import { resolve, sep } from "node:path";
 import { sql } from "./db/client";
 import { bootstrapDatabase } from "./db/bootstrap";
 import { authRoutes } from "./routes/auth";
+import { classroomRegistrationRoutes } from "./routes/classroom-registration";
 import { classroomRoutes } from "./routes/classrooms";
 import { teacherRoutes } from "./routes/teachers";
 import { HttpError } from "./http-error";
@@ -48,6 +49,7 @@ const app = new Elysia({ serve: { maxRequestBodySize: maxUploadBytes() + 1024 * 
   .use(studentAuthRoutes)
   .use(testStudentRoutes)
   .use(classroomRoutes)
+  .use(classroomRegistrationRoutes)
   .use(attendanceScheduleRoutes)
   .use(courseworkRoutes)
   .use(studentCourseworkRoutes)

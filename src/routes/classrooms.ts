@@ -86,6 +86,7 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
       SELECT id, student_code AS "studentCode", student_number AS "studentNumber", display_name AS "displayName",
         email, EXISTS (SELECT 1 FROM classroom.student_accounts a
           WHERE a.id = students.account_id AND a.google_subject IS NOT NULL) AS "googleLinked",
+        registration_approved_email IS NOT NULL AS "registrationApproved",
         archived_at IS NOT NULL AS archived
       FROM classroom.students
       WHERE classroom_id = ${params.classroomId}
@@ -144,6 +145,8 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
             student_number = CASE WHEN ${body.studentNumber !== undefined} THEN ${body.studentNumber ?? null}::integer ELSE student_number END,
             email = ${email},
             account_id = CASE WHEN email IS DISTINCT FROM ${email} THEN NULL ELSE account_id END,
+            registration_approved_email = CASE WHEN email IS DISTINCT FROM ${email} OR student_code IS DISTINCT FROM ${nextCode}
+              THEN NULL ELSE registration_approved_email END,
             archived_at = CASE WHEN ${body.archived !== undefined} THEN ${body.archived ? new Date() : null} ELSE archived_at END
           WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId}
         `;

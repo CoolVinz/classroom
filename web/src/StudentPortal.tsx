@@ -33,8 +33,8 @@ export function ClassroomEntryNotice({ loading = false, error = "", retry }: { l
   </section></main>;
 }
 
-export function StudentPortal({ user, logout, openWorld, initialClassroomId }: {
-  user: StudentUser; logout: () => void; openWorld: (classroomId: string) => void; initialClassroomId?: string;
+export function StudentPortal({ user, logout, openWorld, initialClassroomId, enrollment }: {
+  user: StudentUser; logout: () => void; openWorld: (classroomId: string) => void; initialClassroomId?: string; enrollment?: (retry: () => void) => React.ReactNode;
 }) {
   const [classrooms, setClassrooms] = useState<ClassroomMembership[]>([]);
   const [classroomFilter, setClassroomFilter] = useState(initialClassroomId ?? "");
@@ -211,8 +211,11 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId }: {
     finally { setFileRevision((current) => current + 1); setBusy(false); }
   }
 
-  if (!classroomAccessible) return <ClassroomEntryNotice loading={refreshingClassrooms} error={classroomError}
-    retry={() => void refreshClassrooms()} />;
+  if (!classroomAccessible) {
+    const retry = () => { void refreshClassrooms(); };
+    if (activityRevision && !classroomError && enrollment) return enrollment(retry);
+    return <ClassroomEntryNotice loading={refreshingClassrooms} error={classroomError} retry={retry}/>;
+  }
 
   return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark"><StudioIcon name="mark"/></div><div><strong>ห้องเรียน</strong><span>พื้นที่นักเรียน</span></div></div><div className="sidebar-bottom"><div className="profile"><div className="avatar">{user.displayName.slice(0, 1)}</div><div className="profile-copy"><strong>{user.displayName}</strong><span>{user.isTester ? "นักเรียนทดสอบ" : "นักเรียน"}</span></div><button className="icon-button" onClick={logout} aria-label="ออกจากระบบ" title="ออกจากระบบ">↗</button></div></div></aside>
     <main className="main-area"><header className="topbar">
