@@ -224,11 +224,20 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
     const students = await sql`
       SELECT s.id AS "studentId", s.student_code AS "studentCode", s.student_number AS "studentNumber",
         s.display_name AS "displayName", a.status, a.source,
-        p.first_arrival_at AS "firstArrivalAt", p.last_seen_at AS "lastSeenAt",
+        p.first_arrival_at AS "firstArrivalAt", p.last_seen_at AS "lastSeenAt", p.arrival_source AS "arrivalSource",
+        evidence.submitted_at AS "inClassSubmissionAt",
         p.visible_seconds AS "visibleSeconds", p.active_view IS NOT NULL AND p.last_heartbeat_at > NOW() - INTERVAL '45 seconds' AS "tracking"
       FROM classroom.students s
       LEFT JOIN classroom.attendance a ON a.student_id = s.id AND a.attendance_date = ${date}::date
       LEFT JOIN classroom.attendance_presence p ON p.student_id = s.id AND p.attendance_date = ${date}::date
+      LEFT JOIN classroom.lessons l ON l.classroom_id = s.classroom_id AND l.lesson_date = ${date}::date AND l.cancelled_at IS NULL
+      LEFT JOIN LATERAL (
+        SELECT f.created_at AS submitted_at FROM classroom.files f
+        WHERE p.student_id IS NULL AND f.classroom_id = s.classroom_id AND f.student_id = s.id
+          AND f.submitted_by_account_id IS NOT NULL AND f.kind IN ('model', 'submission')
+          AND f.created_at >= l.starts_at AND f.created_at < l.ends_at
+        ORDER BY f.created_at LIMIT 1
+      ) evidence ON true
       WHERE s.classroom_id = ${params.classroomId} AND s.archived_at IS NULL
       ORDER BY s.student_number NULLS LAST, s.display_name, s.id
     `;

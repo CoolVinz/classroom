@@ -1,3 +1,4 @@
+import { lockAttendanceDay, recordArrival } from "../attendance-arrival";
 import { wioSketchMediaType, type WioLabId } from "../wio-labs";
 import { teachableImageMediaType } from "../teachable-image";
 import { Elysia, t } from "elysia";
@@ -137,6 +138,15 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       if (materialTempPath && body.materialFile) await Bun.write(materialTempPath, body.materialFile);
       await sql.begin(async (tx) => {
         await tx.unsafe("SELECT pg_advisory_xact_lock(870010022)");
+        const [{ receivedAt }] = await tx<{ receivedAt: string }[]>`SELECT clock_timestamp()::text AS "receivedAt"`;
+        const [lesson] = await tx<{ date: string }[]>`
+          SELECT to_char(lesson_date, 'YYYY-MM-DD') AS date FROM classroom.lessons
+          WHERE classroom_id = ${params.classroomId}
+            AND lesson_date = (${receivedAt}::timestamptz AT TIME ZONE 'Asia/Bangkok')::date
+            AND starts_at <= ${receivedAt}::timestamptz AND ends_at > ${receivedAt}::timestamptz
+            AND cancelled_at IS NULL AND finalized_at IS NULL
+          FOR UPDATE
+        `;
         const [membership] = await tx<{ wioLab: WioLabId | null; teachableImageLab: boolean }[]>`
           SELECT a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab"
           FROM classroom.students s
@@ -166,11 +176,15 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         await tx`
           INSERT INTO classroom.files
             (id, classroom_id, assignment_id, student_id, submitted_by_account_id,
-              uploaded_by, kind, original_name, storage_name, media_type, size_bytes, material_storage_name, material_original_name, material_size_bytes)
+              uploaded_by, kind, original_name, storage_name, media_type, size_bytes, material_storage_name, material_original_name, material_size_bytes, created_at)
           VALUES (${id}, ${params.classroomId}, ${params.assignmentId}, ${studentId},
             ${actor.id}, NULL, ${valid.kind === "model" ? "model" : "submission"},
-            ${originalName}, ${storageName}, ${valid.mediaType}, ${body.file.size}, ${materialStorageName}, ${material?.originalName ?? null}, ${body.materialFile?.size ?? null})
+            ${originalName}, ${storageName}, ${valid.mediaType}, ${body.file.size}, ${materialStorageName}, ${material?.originalName ?? null}, ${body.materialFile?.size ?? null}, ${receivedAt}::timestamptz)
         `;
+        if (lesson) {
+          await lockAttendanceDay(tx, params.classroomId, studentId, lesson.date);
+          await recordArrival(tx, params.classroomId, studentId, lesson.date, receivedAt, "submission");
+        }
       });
       return { id, originalName, mediaType: valid.mediaType, sizeBytes: body.file.size, materialAvailable: Boolean(material) };
     } catch (error) {

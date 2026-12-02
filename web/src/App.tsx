@@ -1,6 +1,6 @@
 import { StudioIcon } from "./StudioIcon";
 import type * as React from "react";
-import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { FormEvent, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { ClassroomWork } from "./ClassroomWork";
 import { StudentRosterImport } from "./StudentRosterImport";
@@ -33,12 +33,18 @@ type User = TeacherUser | { id: string; username: string; displayName: string; r
 type Classroom = { id: string; name: string; studentCount: number; isTest: boolean };
 type Status = "present" | "absent" | "late" | "excused";
 type Student = { id: string; studentCode: string | null; studentNumber: number | null; displayName: string; email?: string | null; googleLinked?: boolean; archived?: boolean; status?: Status | null; source?: "manual" | "automatic" | null; firstArrivalAt?: string | null; lastSeenAt?: string | null; visibleSeconds?: number | null; tracking?: boolean };
-type AttendanceStudent = Omit<Student, "id"> & { studentId: string };
+type AttendanceStudent = Omit<Student, "id"> & {
+  studentId: string;
+  arrivalSource: "browser" | "check-in" | "submission" | null;
+  inClassSubmissionAt: string | null;
+};
 type View = "home" | "classes" | "summary" | "teachers" | "lessons" | "quizzes" | "worksheets";
 type ClassTab = "attendance" | "students" | "groups" | "assignments" | "gradebook" | "summary" | "world" | "live" | "learning" | "random";
 const statuses: Status[] = ["present", "absent", "late", "excused"];
 const labels: Record<Status, string> = { present: "มาเรียน", absent: "ขาด", late: "สาย", excused: "ลา" };
-const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(new Date());
+const bangkokDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" });
+const bangkokTime = new Intl.DateTimeFormat("th-TH", { timeStyle: "short", timeZone: "Asia/Bangkok" });
+const today = bangkokDate.format(new Date());
 const showDate = (date: string) => new Intl.DateTimeFormat("th-TH", { dateStyle: "long", timeZone: "Asia/Bangkok" }).format(new Date(date + "T12:00:00+07:00"));
 
 function Button(props: React.ButtonHTMLAttributes<HTMLButtonElement> & { tone?: "primary" | "quiet" | "danger" }) {
@@ -244,22 +250,62 @@ function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError, 
 }
 
 function Attendance({ room, onError }: { room: Classroom; onError: (message: string) => void }) {
-  const [date, setDate] = useState(today); const [students, setStudents] = useState<AttendanceStudent[]>([]); const [lesson, setLesson] = useState<{ startsAt: string; endsAt: string; cancelledAt: string | null; finalizedAt: string | null } | null>(null); const [edited, setEdited] = useState<Set<string>>(new Set()); const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [saved, setSaved] = useState(false);
-  const load = useCallback(async (force = false) => { if (edited.size && !force) return; setLoading(true); try { const result = await api<{ students: AttendanceStudent[]; lesson: typeof lesson }>("/classrooms/" + room.id + "/attendance?date=" + date); setStudents(result.students); setLesson(result.lesson); setEdited(new Set()); setSaved(false); } catch (reason) { onError(reason instanceof Error ? reason.message : "โหลดรายชื่อไม่สำเร็จ"); } finally { setLoading(false); } }, [room.id, date, edited, onError]);
-  useEffect(() => { void load(true); }, [room.id, date]);
+  const [currentDate, setCurrentDate] = useState(() => bangkokDate.format(new Date()));
+  const [chosenDate, setDate] = useState("");
+  const date = chosenDate || currentDate;
+  const [students, setStudents] = useState<AttendanceStudent[]>([]); const [lesson, setLesson] = useState<{ startsAt: string; endsAt: string; cancelledAt: string | null; finalizedAt: string | null } | null>(null); const [edited, setEdited] = useState<Set<string>>(new Set()); const [loading, setLoading] = useState(true); const [saving, setSaving] = useState(false); const [saved, setSaved] = useState(false);
   useEffect(() => {
-    if (date !== today || !lesson || lesson.cancelledAt) return;
+    const update = () => {
+      if (!edited.size) setCurrentDate(bangkokDate.format(new Date()));
+    };
+    update();
+    window.addEventListener("focus", update);
+    const timer = setInterval(update, 15000);
+    return () => { window.removeEventListener("focus", update); clearInterval(timer); };
+  }, [edited.size]);
+  const loadRequest = useRef(0);
+  const load = useCallback(async (force = false) => {
+    if (edited.size && !force) return;
+    const request = ++loadRequest.current;
+    setLoading(true);
+    try {
+      const result = await api<{ students: AttendanceStudent[]; lesson: typeof lesson }>("/classrooms/" + room.id + "/attendance?date=" + date);
+      if (request !== loadRequest.current) return;
+      setStudents(result.students);
+      setLesson(result.lesson);
+      setEdited(new Set());
+      setSaved(false);
+    } catch (reason) {
+      if (request === loadRequest.current) onError(reason instanceof Error ? reason.message : "โหลดรายชื่อไม่สำเร็จ");
+    } finally {
+      if (request === loadRequest.current) setLoading(false);
+    }
+  }, [room.id, date, edited, onError]);
+  useEffect(() => {
+    void load(true);
+    return () => { loadRequest.current++; };
+  }, [room.id, date]);
+  useEffect(() => {
+    if (date !== currentDate || !lesson || lesson.cancelledAt) return;
     const timer = setInterval(() => { if (document.visibilityState === "visible") void load(); }, 15000);
     return () => clearInterval(timer);
-  }, [date, lesson?.startsAt, lesson?.endsAt, lesson?.cancelledAt, load]);
+  }, [date, currentDate, lesson?.startsAt, lesson?.endsAt, lesson?.cancelledAt, load]);
   const counts = useMemo(() => { const result: Record<Status, number> = { present: 0, absent: 0, late: 0, excused: 0 }; students.forEach((student) => { if (student.status) result[student.status]++; }); return result; }, [students]);
   function mark(studentId: string, status: Status | null) { setSaved(false); setEdited((current) => new Set(current).add(studentId)); setStudents((all) => all.map((s) => s.studentId === studentId ? { ...s, status } : s)); }
   async function save() { setSaving(true); try { await api("/classrooms/" + room.id + "/attendance", { method: "PUT", body: JSON.stringify({ date, partial: true, entries: students.filter((student) => edited.has(student.studentId)).map((s) => ({ studentId: s.studentId, status: s.status ?? null })) }) }); setSaved(true); await load(true); } catch (reason) { onError(reason instanceof Error ? reason.message : "บันทึกไม่สำเร็จ"); } finally { setSaving(false); } }
   async function reset(student: AttendanceStudent) { try { await api(`/classrooms/${room.id}/attendance/${date}/students/${student.studentId}/reset`, { method: "POST" }); await load(true); } catch (reason) { onError(reason instanceof Error ? reason.message : "คืนค่าการเช็กชื่ออัตโนมัติไม่สำเร็จ"); } }
   async function finalize() { if (!window.confirm("ยืนยันการเช็กชื่อวันนี้หรือไม่? นักเรียนที่ไม่มีเวลาเข้าและยังไม่มีสถานะจะถูกบันทึกว่าขาด")) return; try { await api(`/classrooms/${room.id}/attendance/${date}/finalize`, { method: "POST" }); await load(true); } catch (reason) { onError(reason instanceof Error ? reason.message : "ยืนยันการเช็กชื่อไม่สำเร็จ"); } }
   const lessonEnded = Boolean(lesson && Date.parse(lesson.endsAt) <= Date.now());
-  return <><section className="panel"><header className="panel-heading"><div><p className="eyebrow">เช็กชื่อรายวัน</p><h2>บันทึกการเข้าเรียน</h2><p className="muted">เลือกสถานะของแต่ละคน แล้วกดบันทึก</p>{lesson && !lesson.cancelledAt && <p className="lesson-window">เวลาเรียน {new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(lesson.startsAt))}–{new Intl.DateTimeFormat("th-TH", { timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(lesson.endsAt))}</p>}</div><div className="attendance-toolbar"><label className="date-control">วันที่<input type="date" max={today} value={date} onChange={(e) => setDate(e.target.value)}/></label><button className="text-button" disabled={loading || !students.length} onClick={() => { setSaved(false); setEdited(new Set(students.map((student) => student.studentId))); setStudents((all) => all.map((student) => ({ ...student, status: "present" }))); }}>มาเรียนทุกคน</button></div></header><div className="count-chips">{statuses.map((status) => <span key={status} className={"count-chip " + status}><b>{counts[status]}</b>{labels[status]}</span>)}</div>
-    {loading ? <p className="inline-loading"><i className="spinner"/>กำลังโหลดรายชื่อ…</p> : students.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>เลขที่</th><th>นักเรียน</th><th>รหัส</th><th>เข้าเรียนและเวลาเปิดหน้า</th><th>สถานะการเข้าเรียน</th></tr></thead><tbody>{students.map((student) => <tr key={student.studentId}><td className="row-number">{student.studentNumber ?? "—"}</td><td><strong>{student.displayName}</strong></td><td className="muted">{student.studentCode || "—"}</td><td className="attendance-presence-cell">{student.firstArrivalAt ? <><strong>{new Intl.DateTimeFormat("th-TH", { timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(student.firstArrivalAt))}</strong><small>{Math.floor(Number(student.visibleSeconds ?? 0) / 60)} นาที · {student.tracking ? "กำลังใช้งาน" : "หยุดแล้ว"}</small></> : <span className="muted">ยังไม่บันทึก</span>}</td><td><div className="status-buttons">{statuses.map((status) => <button key={status} className={"status-button " + status + (student.status === status ? " chosen" : "")} aria-pressed={student.status === status} onClick={() => mark(student.studentId, student.status === status ? null : status)}>{labels[status]}</button>)}{student.source === "manual" && student.firstArrivalAt && <button className="text-button reset-attendance" onClick={() => void reset(student)}>คืนค่าอัตโนมัติ</button>}</div></td></tr>)}</tbody></table></div> : <Empty icon="♙" title="ยังไม่มีรายชื่อนักเรียน" detail="เพิ่มนักเรียนในแท็บรายชื่อก่อนบันทึกการเข้าเรียน"/>}
+  return <><section className="panel"><header className="panel-heading"><div><p className="eyebrow">เช็กชื่อรายวัน</p><h2>บันทึกการเข้าเรียน</h2><p className="muted">เลือกสถานะของแต่ละคน แล้วกดบันทึก</p>{lesson && !lesson.cancelledAt && <p className="lesson-window">เวลาเรียน {new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(lesson.startsAt))}–{new Intl.DateTimeFormat("th-TH", { timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(lesson.endsAt))}</p>}</div><div className="attendance-toolbar"><label className="date-control">วันที่<input type="date" max={currentDate} value={date} onChange={(e) => setDate(e.target.value === currentDate ? "" : e.target.value)}/></label><button className="text-button" disabled={loading || !students.length} onClick={() => { setSaved(false); setEdited(new Set(students.map((student) => student.studentId))); setStudents((all) => all.map((student) => ({ ...student, status: "present" }))); }}>มาเรียนทุกคน</button></div></header><div className="count-chips">{statuses.map((status) => <span key={status} className={"count-chip " + status}><b>{counts[status]}</b>{labels[status]}</span>)}</div>
+    {loading ? <p className="inline-loading"><i className="spinner"/>กำลังโหลดรายชื่อ…</p> : students.length ? <div className="table-scroll"><table className="data-table"><thead><tr><th>เลขที่</th><th>นักเรียน</th><th>รหัส</th><th>เข้าเรียนและเวลาเปิดหน้า</th><th>สถานะการเข้าเรียน</th></tr></thead><tbody>{students.map((student) => <tr key={student.studentId}><td className="row-number">{student.studentNumber ?? "—"}</td><td><strong>{student.displayName}</strong></td><td className="muted">{student.studentCode || "—"}</td><td className="attendance-presence-cell">{student.firstArrivalAt ? <>
+      <strong>{bangkokTime.format(new Date(student.firstArrivalAt))}</strong>
+      {student.arrivalSource === "submission" && <small>เช็กชื่อจากการส่งงาน</small>}
+      {student.arrivalSource === "check-in" && <small>นักเรียนกดเช็กชื่อ</small>}
+      {student.lastSeenAt && <small>{Math.floor(Number(student.visibleSeconds ?? 0) / 60)} นาที · {student.tracking ? "กำลังใช้งาน" : "หยุดแล้ว"}</small>}
+    </> : student.inClassSubmissionAt ? <>
+      <strong>{bangkokTime.format(new Date(student.inClassSubmissionAt))}</strong>
+      <small>ส่งงานในคาบ · ใช้ตรวจสอบการเข้าเรียน</small>
+    </> : <span className="muted">ยังไม่บันทึกการเช็กชื่อ</span>}</td><td><div className="status-buttons">{statuses.map((status) => <button key={status} className={"status-button " + status + (student.status === status ? " chosen" : "")} aria-pressed={student.status === status} onClick={() => mark(student.studentId, student.status === status ? null : status)}>{labels[status]}</button>)}{student.source === "manual" && student.firstArrivalAt && <button className="text-button reset-attendance" onClick={() => void reset(student)}>คืนค่าอัตโนมัติ</button>}</div></td></tr>)}</tbody></table></div> : <Empty icon="♙" title="ยังไม่มีรายชื่อนักเรียน" detail="เพิ่มนักเรียนในแท็บรายชื่อก่อนบันทึกการเข้าเรียน"/>}
     <footer className="panel-footer"><span className="muted">{lesson?.finalizedAt ? "ยืนยันการเช็กชื่อแล้ว" : saved ? "บันทึกการเข้าเรียนแล้ว" : "เวลาใช้งานเป็นค่าประมาณ นับเฉพาะตอนหน้าเว็บแสดงและพร้อมใช้งาน"}</span><div><Button tone="quiet" disabled={loading || saving} onClick={() => void load(true)}>โหลดใหม่</Button><Button disabled={loading || saving || !edited.size} onClick={() => void save()}>{saving ? "กำลังบันทึก…" : "บันทึกการแก้ไข"}</Button>{lesson && !lesson.cancelledAt && lessonEnded && !lesson.finalizedAt && <Button onClick={() => void finalize()}>ยืนยันการเช็กชื่อ</Button>}</div></footer>
   </section><AttendanceTimetable classroomId={room.id} onError={onError}/></>;
 }

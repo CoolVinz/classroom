@@ -1,99 +1,217 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 
-type Lesson = {
-  classroomId: string; classroomName: string; date: string; startsAt: string; endsAt: string;
-  graceMinutes: number; firstArrivalAt: string | null; lastSeenAt: string | null;
-  visibleSeconds: number | null; attendanceStatus: "present" | "late" | "absent" | "excused" | null;
+type Arrival = {
+  firstArrivalAt: string | null;
+  lastSeenAt: string | null;
+  visibleSeconds: number | null;
+  arrivalSource: "browser" | "check-in" | "submission" | null;
+  attendanceStatus: "present" | "late" | "absent" | "excused" | null;
 };
+type Lesson = Arrival & {
+  classroomId: string;
+  classroomName: string;
+  date: string;
+  startsAt: string;
+  endsAt: string;
+  serverNow: number;
+};
+type PresenceResult = ({ accepted: true } & Arrival) | { accepted: false; reason: string };
 
-function showTime(value: string) {
-  return new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(value));
-}
+const timeFormat = new Intl.DateTimeFormat("th-TH", { timeStyle: "short", timeZone: "Asia/Bangkok" });
+const lessonFormat = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Bangkok" });
 
 export function StudentAttendance({ refreshVersion = 1 }: { refreshVersion?: number }) {
   const [lessons, setLessons] = useState<Lesson[]>([]);
-  const [now, setNow] = useState(Date.now());
-  const [selected, setSelected] = useState("");
+  const [now, setNow] = useState(0);
+  const [selection, setSelection] = useState("");
   const [tracking, setTracking] = useState(false);
-  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [checkInError, setCheckInError] = useState("");
+  const clockOffset = useRef(0);
+  const loadRequest = useRef(0);
+  const checkIn = useRef<() => void>(() => {});
   const load = useCallback(async () => {
-    try { setLessons(await api<Lesson[]>("/student/lessons")); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "โหลดเวลาเรียนไม่สำเร็จ"); }
+    const request = ++loadRequest.current;
+    const start = performance.now();
+    try {
+      const result = await api<Lesson[]>("/student/lessons", { signal: AbortSignal.timeout(8000) });
+      if (request !== loadRequest.current) return;
+      if (result[0]) {
+        clockOffset.current = result[0].serverNow - (start + performance.now()) / 2;
+        setNow(performance.now() + clockOffset.current);
+      }
+      setLessons(result);
+      setLoadError("");
+    } catch {
+      if (request === loadRequest.current) setLoadError("โหลดเวลาเรียนไม่สำเร็จ กรุณาลองใหม่");
+    }
   }, []);
   useEffect(() => {
     if (!refreshVersion) return;
-    void load();
-    const timer = setInterval(() => void load(), 60000);
-    return () => clearInterval(timer);
-  }, [load, refreshVersion]);
-  useEffect(() => {
-    const tick = setInterval(() => setNow(Date.now()), 1000);
-    const refresh = () => { if (refreshVersion && document.visibilityState === "visible") void load(); };
+    const refresh = () => { if (!document.hidden) void load(); };
+    refresh();
+    const timer = setInterval(refresh, 60000);
+    const tick = setInterval(() => setNow(performance.now() + clockOffset.current), 1000);
     document.addEventListener("visibilitychange", refresh);
-    return () => { clearInterval(tick); document.removeEventListener("visibilitychange", refresh); };
+    window.addEventListener("focus", refresh);
+    window.addEventListener("online", refresh);
+    return () => {
+      loadRequest.current++;
+      clearInterval(tick);
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+      window.removeEventListener("online", refresh);
+    };
   }, [load, refreshVersion]);
 
   const active = lessons.filter((lesson) => now >= Date.parse(lesson.startsAt) && now < Date.parse(lesson.endsAt));
-  useEffect(() => {
-    if (active.length === 1) setSelected(active[0].classroomId);
-    else if (!active.some((lesson) => lesson.classroomId === selected)) setSelected("");
-  }, [active.map((lesson) => lesson.classroomId).join(","), selected]);
+  const selectedLesson = active.length === 1 ? active[0] : active.find((lesson) => lesson.classroomId === selection);
+  const classroomId = selectedLesson?.classroomId;
+  const lessonDate = selectedLesson?.date;
+  const startsAt = selectedLesson?.startsAt;
+  const endsAt = selectedLesson?.endsAt;
 
-  const selectedLesson = active.length === 1 ? active[0] : active.find((lesson) => lesson.classroomId === selected);
   useEffect(() => {
+    setTracking(false);
+    setPending(false);
+    setCheckInError("");
+    if (!classroomId || !lessonDate || !startsAt || !endsAt) return;
+
+    const path = `/student/classrooms/${classroomId}/attendance/presence`;
     let viewId = crypto.randomUUID();
     let sequence = 0;
-    let wasActive = false;
-    let lastSent = 0;
-    const lesson = selectedLesson;
-    const path = lesson ? `/api/student/classrooms/${lesson.classroomId}/attendance/presence` : "";
+    let hasLease = false;
+    let sending = false;
+    let interrupted = false;
+    let disposed = false;
+    let nextPulse = 0;
 
-    function send(activeNow: boolean, beacon = false) {
-      if (!lesson || (!activeNow && !wasActive)) return;
-      const body = JSON.stringify({ lessonDate: lesson.date, viewId, sequence: ++sequence, active: activeNow });
-      wasActive = activeNow; lastSent = Date.now(); setTracking(activeNow);
-      if (beacon && navigator.sendBeacon) {
-        navigator.sendBeacon(path, new Blob([body], { type: "application/json" }));
-      } else if (activeNow) {
-        void api<{ accepted: boolean; reason?: string }>(path.replace("/api", ""), { method: "POST", body })
-          .then((result) => { setTracking(result.accepted); if (result.accepted) void load(); else if (result.reason === "another-window" || result.reason === "another-classroom") setError("กำลังเช็กชื่อจากอีกหน้าต่างหรืออีกห้องเรียน"); })
-          .catch(() => { setTracking(false); });
-      } else {
-        void api(path.replace("/api", ""), { method: "POST", body }).catch(() => {});
+    const shouldTrack = () => !document.hidden && document.hasFocus()
+      && performance.now() + clockOffset.current >= Date.parse(startsAt)
+      && performance.now() + clockOffset.current < Date.parse(endsAt);
+    const payload = (active: boolean, explicit = false) =>
+      JSON.stringify({ lessonDate, viewId, sequence: ++sequence, active, ...(explicit && { checkIn: true }) });
+
+    function release() {
+      const body = payload(false);
+      if (!navigator.sendBeacon?.("/api" + path, new Blob([body], { type: "application/json" }))) {
+        void api(path, { method: "POST", body, keepalive: true }).catch(() => {});
+      }
+      hasLease = false;
+      viewId = crypto.randomUUID();
+    }
+
+    async function send(explicit: boolean) {
+      if (sending || disposed) return;
+      sending = true;
+      setPending(true);
+      try {
+        const result = await api<PresenceResult>(path, {
+          method: "POST", body: payload(!explicit, explicit), signal: AbortSignal.timeout(8000),
+        });
+        if (!explicit) hasLease = result.accepted;
+        if (disposed) return;
+        if (result.accepted) {
+          loadRequest.current++;
+          setLessons((rows) => rows.map((row) => row.classroomId === classroomId && row.date === lessonDate
+            ? { ...row, firstArrivalAt: result.firstArrivalAt, lastSeenAt: result.lastSeenAt,
+                arrivalSource: result.arrivalSource, attendanceStatus: result.attendanceStatus, visibleSeconds: result.visibleSeconds }
+            : row));
+          setLoadError("");
+          setCheckInError("");
+          nextPulse = performance.now() + (explicit ? 0 : 30000);
+        } else {
+          setCheckInError(result.reason === "another-classroom" || result.reason === "another-window"
+            ? "กำลังเช็กชื่อจากอีกหน้าต่างหรืออีกห้องเรียน" : "ยังไม่ได้รับการยืนยันการเช็กชื่อ กรุณาลองใหม่");
+          nextPulse = performance.now() + 5000;
+        }
+        setTracking(hasLease && shouldTrack());
+      } catch (reason) {
+        if (disposed) return;
+        setTracking(false);
+        setCheckInError(reason instanceof ApiError
+          ? reason.message : "เชื่อมต่อเพื่อเช็กชื่อไม่สำเร็จ กรุณาลองใหม่");
+        nextPulse = performance.now() + 5000;
+      } finally {
+        sending = false;
+        if (disposed) {
+          if (hasLease) release();
+        } else {
+          setPending(false);
+          if ((interrupted || !shouldTrack()) && hasLease) {
+            release();
+            nextPulse = 0;
+            setTracking(false);
+          }
+          interrupted = false;
+        }
       }
     }
 
     function update() {
-      const activeNow = Boolean(lesson && document.visibilityState === "visible" && document.hasFocus()
-        && Date.now() >= Date.parse(lesson.startsAt) && Date.now() < Date.parse(lesson.endsAt));
-      if (activeNow && (!wasActive || Date.now() - lastSent >= 30000)) send(true);
-      else if (!activeNow && wasActive) send(false);
+      const focused = shouldTrack();
+      if (sending) {
+        if (!focused) interrupted = true;
+        return;
+      }
+      if (focused) {
+        if (performance.now() >= nextPulse) void send(false);
+      } else if (hasLease) {
+        release();
+        nextPulse = 0;
+        setTracking(false);
+      }
     }
+    const resume = () => { nextPulse = 0; update(); };
+    checkIn.current = () => { if (!document.hidden) void send(true); };
     const timer = setInterval(update, 1000);
     document.addEventListener("visibilitychange", update);
-    window.addEventListener("focus", update);
+    window.addEventListener("focus", resume);
     window.addEventListener("blur", update);
+    window.addEventListener("online", resume);
     update();
     return () => {
-      clearInterval(timer); document.removeEventListener("visibilitychange", update);
-      window.removeEventListener("focus", update); window.removeEventListener("blur", update);
-      if (wasActive && lesson && navigator.sendBeacon) {
-        navigator.sendBeacon(path, new Blob([JSON.stringify({ lessonDate: lesson.date, viewId, sequence: ++sequence, active: false })], { type: "application/json" }));
-      }
-      setTracking(false);
+      disposed = true;
+      checkIn.current = () => {};
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("focus", resume);
+      window.removeEventListener("blur", update);
+      window.removeEventListener("online", resume);
+      if (hasLease && !sending) release();
     };
-  }, [selectedLesson?.classroomId, selectedLesson?.date, selectedLesson?.startsAt, selectedLesson?.endsAt, load]);
+  }, [classroomId, lessonDate, startsAt, endsAt]);
 
-  if (!lessons.length) return null;
-  return <section className="panel student-attendance"><header className="panel-heading compact"><div><p className="eyebrow">เช็กชื่ออัตโนมัติ</p><h2>เวลาเรียนวันนี้</h2><p className="muted">เปิดหน้านี้ในช่วงเวลาเรียน ระบบจะบันทึกเวลาเข้าและเวลาที่เปิดหน้านี้</p></div></header>
-    {error && <p className="form-error attendance-error" role="alert">{error}</p>}
-    {active.length > 1 && <label className="overlap-select">มีคาบเรียนพร้อมกัน กรุณาเลือกห้อง<select value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">เลือกห้องเรียน</option>{active.map((lesson) => <option key={lesson.classroomId} value={lesson.classroomId}>{lesson.classroomName}</option>)}</select></label>}
+  if (!lessons.length && !loadError) return null;
+  return <section className="panel student-attendance">
+    <header className="panel-heading compact"><div><p className="eyebrow">เช็กชื่อเข้าเรียน</p><h2>เวลาเรียนวันนี้</h2>
+      <p className="muted">เปิดหน้านี้ในช่วงเวลาเรียน ระบบจะบันทึกเวลาเข้าและเวลาที่เปิดหน้า</p></div></header>
+    {loadError && <p className="form-error attendance-error" role="alert">{loadError} <button className="text-button" onClick={() => void load()}>โหลดเวลาเรียนอีกครั้ง</button></p>}
+    {checkInError && <p className="form-error attendance-error" role="alert">{checkInError}</p>}
+    {active.length > 1 && <label className="overlap-select">มีคาบเรียนพร้อมกัน กรุณาเลือกห้อง
+      <select value={selectedLesson?.classroomId ?? ""} onChange={(event) => setSelection(event.target.value)}>
+        <option value="">เลือกห้องเรียน</option>
+        {active.map((lesson) => <option key={lesson.classroomId} value={lesson.classroomId}>{lesson.classroomName}</option>)}
+      </select></label>}
     <div className="student-lessons">{lessons.map((lesson) => {
       const isActive = now >= Date.parse(lesson.startsAt) && now < Date.parse(lesson.endsAt);
+      const isSelected = classroomId === lesson.classroomId;
       return <article className="student-lesson" key={lesson.classroomId}>
-        <div><strong>{lesson.classroomName}</strong><small>{showTime(lesson.startsAt)}–{new Intl.DateTimeFormat("th-TH", { timeStyle: "short", timeZone: "Asia/Bangkok" }).format(new Date(lesson.endsAt))}</small></div>
-        <div className="student-lesson-result">{lesson.firstArrivalAt ? <><b>{lesson.attendanceStatus === "late" ? "มาสาย" : lesson.attendanceStatus === "absent" ? "ครูบันทึกว่าขาด" : lesson.attendanceStatus === "excused" ? "ครูบันทึกว่าลา" : "บันทึกเวลาเข้าแล้ว"}</b><small>{showTime(lesson.firstArrivalAt)} · เปิดหน้าเรียน {Math.floor(Number(lesson.visibleSeconds ?? 0) / 60)} นาที{selectedLesson?.classroomId === lesson.classroomId && tracking ? " · กำลังนับเวลา" : ""}</small></> : isActive ? <b>{selectedLesson?.classroomId === lesson.classroomId ? tracking ? "กำลังนับเวลาเรียน…" : "กำลังเชื่อมต่อเวลาเรียน…" : "เลือกห้องเพื่อเริ่มเช็กชื่อ"}</b> : now < Date.parse(lesson.startsAt) ? <small>ยังไม่ถึงเวลาเรียน</small> : <small>ยังไม่มีการบันทึก</small>}</div>
+        <div><strong>{lesson.classroomName}</strong><small>{lessonFormat.format(new Date(lesson.startsAt))}–{timeFormat.format(new Date(lesson.endsAt))}</small></div>
+        <div className="student-lesson-result">{lesson.firstArrivalAt ? <>
+          <b>{lesson.attendanceStatus === "late" ? "มาสาย" : lesson.attendanceStatus === "absent" ? "ครูบันทึกว่าขาด" : lesson.attendanceStatus === "excused" ? "ครูบันทึกว่าลา" : "บันทึกเวลาเข้าแล้ว"}</b>
+          <small>{timeFormat.format(new Date(lesson.firstArrivalAt))}
+            {lesson.arrivalSource === "submission" && " · เช็กชื่อจากการส่งงาน"}
+            {lesson.lastSeenAt && ` · เปิดหน้าเรียน ${Math.floor(Number(lesson.visibleSeconds ?? 0) / 60)} นาที`}
+            {isSelected && tracking && " · กำลังนับเวลา"}</small>
+        </> : isActive ? isSelected
+          ? <button className="button button-primary" type="button" disabled={pending} onClick={() => checkIn.current()}>
+            {pending ? "กำลังเช็กชื่อ…" : "เช็กชื่อเข้าเรียน"}
+          </button> : <small>เลือกห้องเพื่อเริ่มเช็กชื่อ</small>
+          : <small>{now < Date.parse(lesson.startsAt) ? "ยังไม่ถึงเวลาเรียน" : "ยังไม่มีการบันทึก"}</small>}</div>
       </article>;
     })}</div>
   </section>;

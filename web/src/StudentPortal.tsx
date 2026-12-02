@@ -238,7 +238,7 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId }: {
         </div>}
         {!refreshingClassrooms && !classroomError && classrooms.length === 0 && <p className="assignment-empty muted">ยังไม่มีห้องเรียนที่เชื่อมกับบัญชีของคุณ</p>}
       </section>
-      <StudentAttendance refreshVersion={activityRevision}/>
+      <StudentAttendance refreshVersion={activityRevision ? activityRevision + fileRevision : 0}/>
       {activityReady && classrooms.length > 0 && <StudentLearning classrooms={classrooms} classroomId={classroomFilter} refreshVersion={activityRevision} />}
       <StudentGroups refreshVersion={activityRevision} onError={setError}/>
       {(worlds.length > 0 || worldsError) && <section className="panel">
