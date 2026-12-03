@@ -1,7 +1,7 @@
 import { wioLabIds } from "../wio-labs";
 import { Elysia, t } from "elysia";
 import type postgres from "postgres";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, rename, rm } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { sql } from "../db/client";
@@ -37,7 +37,43 @@ function hasTwoDecimalPlaces(value: number) {
   return Number.isFinite(value) && Math.round(value * 100) === value * 100;
 }
 
+async function bulkAssessmentPreview(db: postgres.ISql, classroomId: string, assignmentId: string, teacherId: string, lock = false) {
+  const [assignment] = await db<{ maxScore: string; title: string }[]>`
+    SELECT a.max_score::text AS "maxScore", a.title FROM classroom.assignments a
+    JOIN classroom.classrooms c ON c.id = a.classroom_id
+    WHERE a.id = ${assignmentId} AND c.id = ${classroomId} AND c.owner_id = ${teacherId}
+      AND a.archived_at IS NULL AND c.archived_at IS NULL
+    ${lock ? db`FOR UPDATE OF a FOR SHARE OF c` : db``}
+  `;
+  if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
+  const rows = await db<{ studentId: string; revision: number; state: "alreadyPublished" | "noScore" | "newWork" | "ready" }[]>`
+    SELECT s.id AS "studentId", q.draft_revision AS revision,
+      CASE WHEN q.published_score IS NOT NULL THEN 'alreadyPublished'
+        WHEN q.draft_score IS NULL THEN 'noScore'
+        WHEN EXISTS (
+          SELECT 1 FROM classroom.files f WHERE f.assignment_id = ${assignmentId}
+            AND f.student_id = s.id AND f.kind IN ('model', 'submission')
+            AND NOT (f.id = ANY(q.draft_reviewed_file_ids))
+        ) THEN 'newWork'
+        ELSE 'ready' END AS state
+    FROM classroom.students s
+    LEFT JOIN classroom.assignment_assessments q ON q.student_id = s.id AND q.assignment_id = ${assignmentId}
+    WHERE s.classroom_id = ${classroomId} AND s.archived_at IS NULL
+    ORDER BY s.id
+    ${lock ? db`FOR SHARE OF s` : db``}
+  `;
+  const candidates = rows.filter((row) => row.state === "ready");
+  const counts = { ready: 0, alreadyPublished: 0, noScore: 0, newWork: 0 };
+  for (const row of rows) counts[row.state]++;
+  const token = createHash("sha256").update(JSON.stringify([
+    classroomId, assignmentId, assignment.title, assignment.maxScore, counts,
+    candidates.map(({ studentId, revision }) => [studentId, revision]),
+  ])).digest("hex");
+  return { assignment, counts, token, studentIds: candidates.map((row) => row.studentId) };
+}
+
 const wioLab = t.Optional(t.Nullable(t.Union(wioLabIds.map((id) => t.Literal(id)))));
+const assignmentParams = t.Object({ classroomId: t.String({ format: "uuid" }), assignmentId: t.String({ format: "uuid" }) });
 const teachableImageLab = t.Optional(t.Boolean());
 const groupSetId = t.Optional(t.Nullable(t.String({ format: "uuid" })));
 
@@ -184,6 +220,35 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       })),
     };
   }, { query: t.Object({ page: t.Optional(t.Integer({ minimum: 1, maximum: 10000 })) }) })
+  .get("/classrooms/:classroomId/assignments/:assignmentId/assessments/publish-preview", async ({ params, request, set }) => {
+    const actor = await requireActor(request);
+    const preview = await bulkAssessmentPreview(sql, params.classroomId, params.assignmentId, actor.id);
+    set.headers["cache-control"] = "no-store";
+    return { title: preview.assignment.title, counts: preview.counts, token: preview.token };
+  }, { params: assignmentParams })
+  .post("/classrooms/:classroomId/assignments/:assignmentId/assessments/publish", async ({ params, body, request }) => {
+    checkRequestOrigin(request);
+    const actor = await requireActor(request);
+    return sql.begin(async (tx) => {
+      // Uploads from teachers and students take the same lock before registering new work.
+      await tx`SELECT pg_advisory_xact_lock(870010022)`;
+      const preview = await bulkAssessmentPreview(tx, params.classroomId, params.assignmentId, actor.id, true);
+      const stale = "รายการคะแนนที่จะเผยแพร่เปลี่ยนแล้ว กรุณาตรวจสอบรายการใหม่";
+      if (preview.token !== body.token) throw new HttpError(409, stale);
+      if (!preview.counts.ready) return { published: 0 };
+      const results = await tx`
+        UPDATE classroom.assignment_assessments
+        SET published_score = draft_score, published_max_score = ${preview.assignment.maxScore}::numeric,
+          published_feedback = draft_feedback, published_reviewed_file_ids = draft_reviewed_file_ids,
+          published_revision = draft_revision, published_at = NOW()
+        WHERE assignment_id = ${params.assignmentId} AND classroom_id = ${params.classroomId}
+          AND student_id = ANY(${preview.studentIds}::uuid[]) AND published_score IS NULL
+        RETURNING student_id
+      `;
+      if (results.length !== preview.counts.ready) throw new HttpError(409, stale);
+      return { published: results.length };
+    });
+  }, { params: assignmentParams, body: t.Object({ token: t.String({ pattern: "^[a-f0-9]{64}$" }) }) })
   .put("/classrooms/:classroomId/assignments/:assignmentId/students/:studentId/assessment", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);

@@ -12,6 +12,8 @@ Students see active assignments and attached worksheets for their classrooms, pl
 
 Each assignment has an editable maximum score (default 100). Scores allow zero and two decimal places; the maximum cannot be lowered below any saved score. Editing a draft does not change the previously published result. Saving records the file UUIDs reviewed; later uploads remain unreviewed until the teacher saves again.
 
+In **ตรวจงานและให้คะแนน**, **เผยแพร่คะแนนทั้งหมด** previews and releases currently hidden, saved marks across all pages of the active assignment. It skips archived students, students without a saved score, students whose draft has unreviewed work, and students with an existing published mark. Publish revisions to visible marks individually. Students see only their own published result. If eligible students, draft revisions, or the maximum change after preview, confirm a fresh preview.
+
 Only the published score and its published maximum snapshot are included in the class gradebook (MOD-008); private drafts stay in the assignment review screen.
 
 Assignments can select a [Wio Terminal lab preset](REQ-002-wio-terminal-labs.md). The student workspace runs a bounded Arduino subset in a browser worker. Practice checks give immediate feedback without awarding marks. Student `.ino` uploads require an active lab assignment and valid UTF-8 within 16 KiB and the configured file limit. Sketches use the normal private submission, file quota, and marking workflow.

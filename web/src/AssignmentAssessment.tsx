@@ -1,5 +1,5 @@
 import { teachableImageMediaType } from "../../src/teachable-image";
-import { lazy, Suspense, useEffect, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useState, type FormEvent } from "react";
 import { wioSketchMediaType, type WioLabId } from "../../src/wio-labs";
 import { api } from "./api";
 import { FileThumbnail } from "./FileThumbnail";
@@ -22,11 +22,17 @@ type AssessmentStudent = {
   publishedFeedback: string | null; publishedRevision: number | null; publishedAt: string | null; publishedHasNewWork: boolean;
 };
 type Props = {
-  classroomId: string; assignmentId: string; lab: WioLabId | null; maxScore: number | string;
+  classroomId: string; assignmentId: string; lab: WioLabId | null; maxScore: number | string; archived: boolean;
   onPreview: (file: AssessedWorkFile) => void; onFilesChanged: () => void; refresh: number;
 };
+type PublishPreview = {
+  title: string; token: string;
+  counts: { ready: number; alreadyPublished: number; noScore: number; newWork: number };
+};
 
-export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore, onPreview, onFilesChanged, refresh }: Props) {
+export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore, archived, onPreview, onFilesChanged, refresh }: Props) {
+  const bulkPanelId = useId();
+  const assessmentsPath = `/classrooms/${classroomId}/assignments/${assignmentId}/assessments`;
   const [page, setPage] = useState(1);
   const [items, setItems] = useState<AssessmentStudent[]>([]);
   const [total, setTotal] = useState(0);
@@ -43,7 +49,15 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [bulkPreview, setBulkPreview] = useState<PublishPreview | null>(null);
+  const [bulkBusy, setBulkBusy] = useState<"preview" | "publish" | null>(null);
+  const [bulkNotice, setBulkNotice] = useState<{ text: string; error: boolean } | null>(null);
   const selected = items.find((item) => item.studentId === expanded);
+  const savedScore = String(selected?.draftScore ?? selected?.publishedScore ?? "");
+  const savedFeedback = selected?.draftUpdatedAt ? selected.draftFeedback : selected?.publishedFeedback ?? "";
+  const dirty = !!selected && (feedback !== savedFeedback ||
+    (score !== savedScore && (score === "" || savedScore === "" || Number(score) !== Number(savedScore))));
+  const assessmentBusy = busy || deleting || bulkBusy !== null;
   const pageCount = Math.ceil(total / 20);
   const workingFile = files.find((file) => file.kind === "working");
   const assessedFiles = files.filter((file): file is AssessedWorkFile => file.kind === "model" || file.kind === "submission");
@@ -51,11 +65,11 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
 
   useEffect(() => {
     const controller = new AbortController();
-    void api<{ students: AssessmentStudent[]; total: number }>(`/classrooms/${classroomId}/assignments/${assignmentId}/assessments?page=${page}`, { signal: controller.signal })
+    void api<{ students: AssessmentStudent[]; total: number }>(`${assessmentsPath}?page=${page}`, { signal: controller.signal })
       .then((result) => { if (!controller.signal.aborted) { setItems(result.students); setTotal(result.total); } })
       .catch((reason) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "โหลดรายการตรวจงานไม่สำเร็จ"); });
     return () => controller.abort();
-  }, [classroomId, assignmentId, page, reload, refresh]);
+  }, [assessmentsPath, page, reload, refresh]);
 
   useEffect(() => {
     if (!expanded) { setFiles([]); return; }
@@ -94,9 +108,36 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
     setPage(nextPage);
   }
 
+  async function publishAll(preview?: PublishPreview) {
+    if (archived || assessmentBusy) return;
+    if (dirty) {
+      setBulkNotice({ text: "กรุณาบันทึกฉบับร่างที่กำลังแก้ไขก่อนเผยแพร่คะแนนทั้งหมด", error: true });
+      return;
+    }
+    setBulkNotice(null);
+    setBulkBusy(preview ? "publish" : "preview");
+    try {
+      if (preview) {
+        const result = await api<{ published: number }>(assessmentsPath + "/publish", {
+          method: "POST", body: JSON.stringify({ token: preview.token }),
+        });
+        setBulkPreview(null);
+        setBulkNotice({ text: `เผยแพร่คะแนนแล้ว ${result.published} คน นักเรียนแต่ละคนเห็นเฉพาะผลของตนเอง`, error: false });
+        setReload((value) => value + 1);
+      } else {
+        setBulkPreview(await api<PublishPreview>(assessmentsPath + "/publish-preview"));
+      }
+    } catch (reason) {
+      setBulkPreview(null);
+      setBulkNotice({ text: reason instanceof Error ? reason.message : "เผยแพร่คะแนนไม่สำเร็จ", error: true });
+    } finally {
+      setBulkBusy(null);
+    }
+  }
+
   async function saveDraft(event: FormEvent) {
     event.preventDefault();
-    if (!selected) return;
+    if (!selected || assessmentBusy) return;
     setBusy(true); setError("");
     try {
       await api(`/classrooms/${classroomId}/assignments/${assignmentId}/students/${selected.studentId}/assessment`, {
@@ -108,6 +149,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   }
 
   async function publish(student: AssessmentStudent) {
+    if (assessmentBusy) return;
     setBusy(true); setError("");
     try {
       await api(`/classrooms/${classroomId}/assignments/${assignmentId}/students/${student.studentId}/assessment/publish`, {
@@ -119,7 +161,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   }
 
   async function unpublish(student: AssessmentStudent) {
-    if (student.publishedRevision === null || !window.confirm("ซ่อนคะแนนและความคิดเห็นนี้จากนักเรียนหรือไม่?")) return;
+    if (assessmentBusy || student.publishedRevision === null || !window.confirm("ซ่อนคะแนนและความคิดเห็นนี้จากนักเรียนหรือไม่?")) return;
     setBusy(true); setError("");
     try {
       await api(`/classrooms/${classroomId}/assignments/${assignmentId}/students/${student.studentId}/assessment/unpublish`, {
@@ -131,7 +173,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   }
 
   async function remove(targets: WorkFile[], confirmation: string) {
-    if (!targets.length || deleting || busy || !window.confirm(confirmation)) return;
+    if (!targets.length || assessmentBusy || !window.confirm(confirmation)) return;
     setDeleting(true);
     setDeletionNotice(null);
     setError("");
@@ -173,16 +215,41 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
 
   const max = Number(maxScore);
   const validScore = score !== "" && Number.isFinite(Number(score)) && Number(score) >= 0 && Number(score) <= max && Math.round(Number(score) * 100) === Number(score) * 100;
-  return <section className="submission-review"><header><div><h3>ตรวจงานและให้คะแนน</h3><p className="muted">คะแนนเต็ม {max} · เผยแพร่ให้นักเรียนแยกคน</p></div></header>
+  return <section className="submission-review"><header><div><h3>ตรวจงานและให้คะแนน</h3><p className="muted">คะแนนเต็ม {max} · นักเรียนเห็นเฉพาะคะแนนของตนเอง</p></div>
+    {!archived && <button className="button button-quiet" type="button" disabled={assessmentBusy || !!bulkPreview}
+      aria-expanded={!!bulkPreview} aria-controls={bulkPanelId} onClick={() => void publishAll()}>
+      {bulkBusy === "preview" ? "กำลังตรวจสอบ…" : "เผยแพร่คะแนนทั้งหมด"}
+    </button>}
+  </header>
+    {bulkNotice && !archived && <p className={bulkNotice.error ? "form-error" : "assessment-published"} role={bulkNotice.error ? "alert" : "status"}>{bulkNotice.text}</p>}
+    <div id={bulkPanelId} hidden={archived || !bulkPreview}>
+      {bulkPreview && !archived && <section className="assessment-release">
+        <h4>เผยแพร่คะแนน · {bulkPreview.title}</h4>
+        <p role="status"><strong>พร้อมเผยแพร่ {bulkPreview.counts.ready} คน</strong> นักเรียนจะเห็นคะแนนและความคิดเห็นของตนเอง</p>
+        <ul>
+          <li>เผยแพร่แล้ว {bulkPreview.counts.alreadyPublished} คน</li>
+          <li>ยังไม่มีคะแนน {bulkPreview.counts.noScore} คน</li>
+          <li>มีงานใหม่รอตรวจ {bulkPreview.counts.newWork} คน</li>
+        </ul>
+        <div className="assessment-actions">
+          <button className="button button-primary" type="button" disabled={assessmentBusy || bulkPreview.counts.ready === 0} onClick={() => void publishAll(bulkPreview)}>
+            {bulkBusy === "publish" ? "กำลังเผยแพร่…" : `ยืนยันเผยแพร่ ${bulkPreview.counts.ready} คน`}
+          </button>
+          <button className="button button-quiet" type="button" disabled={assessmentBusy} onClick={() => { setBulkPreview(null); setBulkNotice(null); }}>ยกเลิก</button>
+        </div>
+      </section>}
+    </div>
     {error && <p className="form-error" role="alert">{error} <button type="button" className="text-button" onClick={() => {
       setError(""); setReload((value) => value + 1); setFilesRefresh((value) => value + 1);
     }}>โหลดใหม่</button></p>}
     {items.length ? <div className="assessment-list">{items.map((student) => {
-      const status = student.draftHasNewWork || student.publishedHasNewWork ? "มีงานใหม่รอตรวจ" : student.draftUpdatedAt ? "ฉบับร่าง" : student.publishedAt ? "เผยแพร่แล้ว" : student.submissionCount ? "รอตรวจ" : "ยังไม่ส่ง";
+      const status = student.draftHasNewWork || student.publishedHasNewWork ? "มีงานใหม่รอตรวจ" :
+        student.draftUpdatedAt && student.draftRevision !== student.publishedRevision ? "ฉบับร่าง" :
+          student.publishedAt ? "เผยแพร่แล้ว" : student.submissionCount ? "รอตรวจ" : "ยังไม่ส่ง";
       const isExpanded = expanded === student.studentId;
       return <article className="assessment-student" key={student.studentId}>
         <div className="assessment-summary">
-          <button className="assessment-toggle" type="button" aria-expanded={isExpanded} disabled={deleting} onClick={() => expand(isExpanded ? "" : student.studentId)}><span className="assessment-number">{student.studentNumber ?? "—"}</span><span className="assessment-name"><strong>{student.studentName}</strong><small>{student.studentCode ?? ""}{student.archived ? " · เก็บรายชื่อแล้ว" : ""}</small></span><span aria-hidden="true">{isExpanded ? "⌃" : "⌄"}</span></button>
+          <button className="assessment-toggle" type="button" aria-expanded={isExpanded} disabled={deleting || bulkBusy !== null} onClick={() => expand(isExpanded ? "" : student.studentId)}><span className="assessment-number">{student.studentNumber ?? "—"}</span><span className="assessment-name"><strong>{student.studentName}</strong><small>{student.studentCode ?? ""}{student.archived ? " · เก็บรายชื่อแล้ว" : ""}</small></span><span aria-hidden="true">{isExpanded ? "⌃" : "⌄"}</span></button>
           {student.latestFile && <FileThumbnail file={student.latestFile} onPreview={() => onPreview(student.latestFile!)}/>}
           <span className="assessment-work-count">{student.submissionCount} ไฟล์</span>
           <span className="assessment-score">{student.publishedScore === null ? "—" : `${Number(student.publishedScore)} / ${Number(student.publishedMaxScore)}`}</span>
@@ -232,15 +299,15 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
             </article>;
           })}</div> : !filesLoading && <p className="muted">ยังไม่มีไฟล์ที่ส่งเพื่อตรวจและให้คะแนน</p>}
           <form className="assessment-form" onSubmit={(event) => void saveDraft(event)}>
-            <label>คะแนน<input type="number" min="0" max={max} step="0.01" value={score} onChange={(event) => setScore(event.target.value)} required/><small>จาก {max} คะแนน</small></label>
-            <label>ความคิดเห็น<textarea maxLength={5000} rows={3} value={feedback} onChange={(event) => setFeedback(event.target.value)}/></label>
-            <div className="assessment-actions"><button className="button button-primary" disabled={busy || deleting || filesLoading || !validScore}>{busy ? "กำลังบันทึก…" : "บันทึกฉบับร่าง"}</button><button className="button button-quiet" type="button" disabled={busy || deleting || filesLoading || !student.draftUpdatedAt || student.draftHasNewWork || score === ""} onClick={() => void publish(student)}>เผยแพร่คะแนน</button>{student.publishedAt && <button className="text-button" type="button" disabled={busy || deleting} onClick={() => void unpublish(student)}>ซ่อนคะแนน</button>}</div>
+            <label>คะแนน<input type="number" min="0" max={max} step="0.01" value={score} onChange={(event) => setScore(event.target.value)} readOnly={bulkBusy === "publish"} required/><small>จาก {max} คะแนน</small></label>
+            <label>ความคิดเห็น<textarea maxLength={5000} rows={3} value={feedback} onChange={(event) => setFeedback(event.target.value)} readOnly={bulkBusy === "publish"}/></label>
+            <div className="assessment-actions"><button className="button button-primary" disabled={assessmentBusy || filesLoading || !validScore}>{busy ? "กำลังบันทึก…" : "บันทึกฉบับร่าง"}</button><button className="button button-quiet" type="button" disabled={assessmentBusy || filesLoading || !student.draftUpdatedAt || student.draftHasNewWork || score === ""} onClick={() => void publish(student)}>เผยแพร่คะแนน</button>{student.publishedAt && <button className="text-button" type="button" disabled={assessmentBusy} onClick={() => void unpublish(student)}>ซ่อนคะแนน</button>}</div>
           </form>
           {student.publishedScore !== null && <p className="assessment-published">คะแนนที่นักเรียนเห็น: {Number(student.publishedScore)} / {Number(student.publishedMaxScore)}{student.publishedFeedback ? " · " + student.publishedFeedback : ""}</p>}
         </div>}
       </article>;
     })}</div> : <p className="muted">ไม่พบนักเรียนในห้องเรียนนี้</p>}
-    {pageCount > 1 && <footer className="assessment-pagination"><button className="button button-quiet" disabled={deleting || page <= 1} onClick={() => goToPage(page - 1)}>ก่อนหน้า</button><span>หน้า {page} / {pageCount} · นักเรียน {total} คน</span><button className="button button-quiet" disabled={deleting || page >= pageCount} onClick={() => goToPage(page + 1)}>ถัดไป</button></footer>}
+    {pageCount > 1 && <footer className="assessment-pagination"><button className="button button-quiet" disabled={deleting || bulkBusy !== null || page <= 1} onClick={() => goToPage(page - 1)}>ก่อนหน้า</button><span>หน้า {page} / {pageCount} · นักเรียน {total} คน</span><button className="button button-quiet" disabled={deleting || bulkBusy !== null || page >= pageCount} onClick={() => goToPage(page + 1)}>ถัดไป</button></footer>}
   </section>;
 }
 

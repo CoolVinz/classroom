@@ -1801,6 +1801,92 @@ describe("student submission API", () => {
       expect((await app.handle(new Request(`http://localhost/api/student/files/${removedFileId}/content`, { headers: studentHeaders }))).status).toBe(404);
       const membershipsAfterRemoval = await app.handle(new Request("http://localhost/api/student/assignments", { headers: studentHeaders }));
       expect((await membershipsAfterRemoval.json() as { assignmentId: string }[]).map((item) => item.assignmentId)).toEqual([assignmentA]);
+
+      const bulkAssignment = randomUUID(), needsReview = randomUUID();
+      await sql`INSERT INTO classroom.assignments (id, classroom_id, title, max_score)
+        VALUES (${bulkAssignment}, ${roomA}, 'Bulk release test', 20)`;
+      await sql`INSERT INTO classroom.students (id, classroom_id, display_name)
+        VALUES (${needsReview}, ${roomA}, 'New work'), (${randomUUID()}, ${roomA}, 'No grade')`;
+      await sql`
+        WITH added AS (
+          INSERT INTO classroom.students (classroom_id, display_name, student_number)
+          SELECT ${roomA}, 'Bulk student ' || n, 100 + n FROM generate_series(1, 21) AS n RETURNING id
+        )
+        INSERT INTO classroom.assignment_assessments (assignment_id, classroom_id, student_id, draft_score, draft_revision, draft_updated_at)
+        SELECT ${bulkAssignment}, ${roomA}, id, 9.75, 1, NOW() FROM added
+      `;
+      await sql`INSERT INTO classroom.assignment_assessments
+        (assignment_id, classroom_id, student_id, draft_score, draft_revision, draft_updated_at)
+        SELECT ${bulkAssignment}, ${roomA}, id, 1.25, 1, NOW() FROM classroom.students
+        WHERE id IN (${studentB}, ${studentD}, ${needsReview})`;
+      const bulkPath = `/classrooms/${roomA}/assignments/${bulkAssignment}`;
+      const studentAssessment = (id: string) => `${bulkPath}/students/${id}/assessment`;
+      expect((await learningRequest(studentAssessment(studentB) + "/publish", "POST", teacherHeaders, { revision: 1 })).status).toBe(200);
+      await sql`UPDATE classroom.assignment_assessments SET draft_score = 19.50, draft_revision = 2
+        WHERE assignment_id = ${bulkAssignment} AND student_id = ${studentB}`;
+      await sql`INSERT INTO classroom.files (classroom_id, assignment_id, student_id, uploaded_by, kind, original_name, storage_name, media_type, size_bytes)
+        VALUES (${roomA}, ${bulkAssignment}, ${needsReview}, ${teacherId}, 'model', 'review.stl', ${randomUUID()}, 'model/stl', 8)`;
+      const saveBulkStudent = (revision: number, reviewedFileIds: string[] = []) => learningRequest(studentAssessment(studentA), "PUT", teacherHeaders, {
+        score: 0, feedback: "Bulk feedback " + revision, revision, reviewedFileIds,
+      });
+      expect((await saveBulkStudent(0)).status).toBe(200);
+      const previewPath = bulkPath + "/assessments/publish-preview";
+      const bulkPreview = async () => {
+        const response = await learningRequest(previewPath);
+        expect(response.status).toBe(200);
+        return await response.json() as { counts: { ready: number; alreadyPublished: number; noScore: number; newWork: number }; token: string };
+      };
+      const releaseBulk = (token: string, headers: HeadersInit = teacherHeaders) => learningRequest(bulkPath + "/assessments/publish", "POST", headers, { token });
+      const otherTeacherHeaders = { ...teacherHeaders, cookie: `classroom_session=${otherTeacherToken}` };
+      const preview = await bulkPreview();
+      expect(preview.counts).toEqual({ ready: 22, alreadyPublished: 1, noScore: 1, newWork: 1 });
+      expect((await learningRequest(previewPath, "GET", studentHeaders)).status).toBe(401);
+      expect((await learningRequest(previewPath, "GET", otherTeacherHeaders)).status).toBe(404);
+      expect((await releaseBulk(preview.token, studentHeaders)).status).toBe(401);
+      expect((await releaseBulk(preview.token, otherTeacherHeaders)).status).toBe(404);
+      expect((await releaseBulk(preview.token, { ...teacherHeaders, origin: "https://example.invalid" })).status).toBe(403);
+      expect((await saveBulkStudent(1)).status).toBe(200);
+      expect((await releaseBulk(preview.token)).status).toBe(409);
+
+      const beforeUpload = await bulkPreview();
+      const nextWork = new FormData();
+      nextWork.set("file", new File(["%PDF-1.7\nnew bulk review work"], "next.pdf", { type: "application/pdf" }));
+      const bulkUpload = await app.handle(new Request(`http://localhost/api/student${bulkPath}/files`, { method: "POST", headers: studentHeaders, body: nextWork }));
+      expect(bulkUpload.status).toBe(200);
+      expect((await releaseBulk(beforeUpload.token)).status).toBe(409);
+      expect((await bulkPreview()).counts).toEqual({ ready: 21, alreadyPublished: 1, noScore: 1, newWork: 2 });
+      const publishedBeforeRelease = await sql`SELECT student_id FROM classroom.assignment_assessments
+        WHERE assignment_id = ${bulkAssignment} AND published_score IS NOT NULL`;
+      expect(publishedBeforeRelease.map((row) => row.student_id)).toEqual([studentB]);
+
+      const { id: bulkFile } = await bulkUpload.json() as { id: string };
+      expect((await saveBulkStudent(2, [bulkFile])).status).toBe(200);
+      const beforeMaxChange = await bulkPreview();
+      expect((await learningRequest(bulkPath, "PATCH", teacherHeaders, { maxScore: 25 })).status).toBe(200);
+      expect((await releaseBulk(beforeMaxChange.token)).status).toBe(409);
+      const confirmed = await bulkPreview();
+      const concurrentRelease = await Promise.all([releaseBulk(confirmed.token), releaseBulk(confirmed.token)]);
+      expect(concurrentRelease.map(({ status }) => status).sort()).toEqual([200, 409]);
+      expect(await concurrentRelease.find((response) => response.ok)!.json()).toEqual({ published: 22 });
+      expect((await bulkPreview()).counts).toEqual({ ready: 0, alreadyPublished: 23, noScore: 1, newWork: 1 });
+      const secondPage = await (await learningRequest(bulkPath + "/assessments?page=2")).json();
+      expect(secondPage.students).toContainEqual(expect.objectContaining({ studentNumber: 121, publishedScore: "9.75", publishedMaxScore: "25.00" }));
+      const skippedAssessments = await sql`SELECT published_score FROM classroom.assignment_assessments
+        WHERE assignment_id = ${bulkAssignment} AND student_id IN (${needsReview}, ${studentD})`;
+      expect(skippedAssessments.map((row) => row.published_score)).toEqual([null, null]);
+      const personalAssignment = async (headers: HeadersInit) => {
+        const visible = await (await learningRequest("/student/assignments", "GET", headers)).json() as { assignmentId: string }[];
+        return visible.find((item) => item.assignmentId === bulkAssignment);
+      };
+      expect(await personalAssignment(studentHeaders)).toMatchObject({ publishedScore: "0.00", publishedMaxScore: "25.00", publishedFeedback: "Bulk feedback 2" });
+      const peerResult = await personalAssignment(peerHeaders);
+      expect(peerResult).toMatchObject({ publishedScore: "1.25", publishedMaxScore: "20.00", publishedFeedback: "" });
+      expect(peerResult).not.toHaveProperty("draftScore");
+      const bulkGradebook = await (await learningRequest(`/classrooms/${roomA}/gradebook`)).json();
+      expect(bulkGradebook.scores).toContainEqual(expect.objectContaining({ studentId: studentA, itemId: bulkAssignment, score: 0, maxScore: 25 }));
+      expect((await learningRequest(bulkPath, "PATCH", teacherHeaders, { archived: true })).status).toBe(200);
+      expect((await learningRequest(previewPath)).status).toBe(404);
+      expect((await releaseBulk(confirmed.token)).status).toBe(404);
     } finally {
       if (workingTriggerInstalled) {
         await sql.unsafe(`DROP TRIGGER IF EXISTS ${workingTriggerName} ON classroom.files`).simple().catch(() => {});

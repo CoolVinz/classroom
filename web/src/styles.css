@@ -155,6 +155,10 @@
 
 
 .assessment-file { min-width: 0; }
+.submission-review > header { flex-wrap: wrap; gap: .75rem; }
+.assessment-release { margin: 0 0 .85rem; padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .7rem; background: #f3f8f6; }
+.assessment-release h4, .assessment-release p { margin: 0 0 .45rem; }
+.assessment-release ul { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin: 0 0 .75rem; padding: 0; list-style: none; color: var(--muted); font-size: .84rem; }
 .assessment-file-checkbox { flex: 0 0 auto; width: 1.125rem; height: 1.125rem; accent-color: var(--teal); }
 .assessment-file-selection { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem 0; }
 .assessment-sketch { margin: 0 0 .8rem; min-width: 0; }
