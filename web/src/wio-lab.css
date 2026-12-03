@@ -30,19 +30,6 @@
   margin-top: 1rem;
 }
 .wio-editor { display: grid; gap: .4rem; }
-.wio-editor textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 19rem;
-  padding: .8rem;
-  resize: vertical;
-  border: 1px solid #476371;
-  border-radius: .6rem;
-  background: #142631;
-  color: #edfdf6;
-  font: .88rem/1.55 ui-monospace, Menlo, Consolas, monospace;
-  tab-size: 2;
-}
 .wio-peripherals { display: grid; gap: .65rem; }
 .wio-device {
   width: 100%;
@@ -104,5 +91,4 @@
 .wio-notice[data-error=true] { background: #f6e4db; color: #742e1d; }
 @media (max-width: 720px) {
   .wio-workbench { grid-template-columns: minmax(0, 1fr); }
-  .wio-editor textarea { min-height: 15rem; }
 }

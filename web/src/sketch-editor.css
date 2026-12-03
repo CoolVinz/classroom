@@ -1,0 +1,48 @@
+.wio-sketch {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+  border: 1px solid #476371;
+  border-radius: .6rem;
+  overflow: hidden;
+  background: #142631;
+  color: #edfdf6;
+  font: .88rem/1.55 ui-monospace, Menlo, Consolas, monospace;
+}
+.wio-sketch:focus-within { outline: 2px solid #4b967e; outline-offset: 2px; }
+.wio-sketch-gutter {
+  position: relative;
+  overflow: hidden;
+  color: #a8bdc6;
+  background: #1d3340;
+  text-align: right;
+  border-right: 1px solid #476371;
+}
+.wio-sketch-gutter pre {
+  margin: 0;
+  height: 0;
+  padding: .8rem .55rem 0;
+  white-space: pre;
+  font: inherit;
+}
+.wio-sketch textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 19rem;
+  padding: .8rem;
+  resize: vertical;
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+.wio-sketch[data-readonly="true"] textarea { min-height: 14rem; }
+@media (max-width: 720px) {
+  .wio-sketch textarea { min-height: 15rem; }
+}

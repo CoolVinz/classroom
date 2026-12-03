@@ -1341,13 +1341,35 @@ describe("student submission API", () => {
       expect(teacherSketch.headers.get("content-type")).toBe("text/plain; charset=utf-8");
       expect(teacherSketch.headers.get("cache-control")).toBe("private, no-store");
       expect(await teacherSketch.text()).toBe(sketch);
+      const retainedSketch = await submitIno(roomA, lab.id, sketch + "\n// keep");
+      expect(retainedSketch.status).toBe(200);
+      const { id: retainedSketchId } = await retainedSketch.json() as { id: string };
+      const labPath = `/classrooms/${roomA}/assignments/${lab.id}`;
+      const labAssessment = `${labPath}/students/${studentA}/assessment`;
+      const review = await learningRequest(labAssessment, "PUT", teacherHeaders, {
+        score: 9, feedback: "สเก็ตช์ผ่านการตรวจ", revision: 0, reviewedFileIds: [...sketches.map(({ id }) => id), retainedSketchId],
+      });
+      expect(review.status).toBe(200);
+      expect((await learningRequest(labAssessment + "/publish", "POST", teacherHeaders, { revision: 1 })).status).toBe(200);
       expect((await patchLab({ wioLab: null })).status).toBe(200);
       expect((await submitIno(roomA, lab.id)).status).toBe(422);
       expect((await patchLab({ wioLab: "blink", archived: true })).status).toBe(200);
       expect((await submitIno(roomA, lab.id)).status).toBe(404);
+      expect((await learningRequest("/files/" + sketches[0].id, "DELETE", { ...teacherHeaders, cookie: `classroom_session=${otherTeacherToken}` })).status).toBe(404);
       for (const { id } of sketches) {
-        expect((await app.handle(new Request(`http://localhost/api/files/${id}`, { method: "DELETE", headers: teacherHeaders }))).status).toBe(200);
+        expect(await (await learningRequest("/files/" + id, "DELETE")).json()).toEqual({ ok: true, cleanupPending: false });
+        expect((await learningRequest("/files/" + id + "/content")).status).toBe(404);
       }
+      expect(await (await learningRequest(labPath + "/files?studentId=" + studentA)).json()).toEqual([
+        expect.objectContaining({ id: retainedSketchId, originalName: "practice.ino" }),
+      ]);
+      expect(await (await learningRequest("/files/" + retainedSketchId + "/content")).text()).toBe(sketch + "\n// keep");
+      const labReview = await (await learningRequest(labPath + "/assessments")).json();
+      expect(labReview.students).toContainEqual(expect.objectContaining({
+        studentId: studentA, submissionCount: 1, draftScore: "9.00", publishedScore: "9.00",
+        draftFeedback: "สเก็ตช์ผ่านการตรวจ", publishedFeedback: "สเก็ตช์ผ่านการตรวจ",
+      }));
+      expect((await learningRequest("/files/" + retainedSketchId, "DELETE")).status).toBe(200);
 
       const modelLab = await app.handle(new Request(assignmentUrl, {
         method: "POST", headers: { ...teacherHeaders, "content-type": "application/json" },

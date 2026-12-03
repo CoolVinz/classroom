@@ -155,18 +155,11 @@
 
 
 .assessment-file { min-width: 0; }
-.assessment-sketch {
-  margin: 0 0 .8rem;
-  max-width: 100%;
-  max-height: 16rem;
-  overflow: auto;
-  padding: .8rem;
-  border-radius: .5rem;
-  background: #142631;
-  color: #edfdf6;
-  font: .85rem/1.5 ui-monospace, Menlo, Consolas, monospace;
-  tab-size: 4;
-}
+.assessment-file-checkbox { flex: 0 0 auto; width: 1.125rem; height: 1.125rem; accent-color: var(--teal); }
+.assessment-file-selection { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem 0; }
+.assessment-sketch { margin: 0 0 .8rem; min-width: 0; }
+.assessment-sketch .wio-lab { margin: 0; }
+@media (max-width: 1050px) { .assessment-sketch .wio-workbench { grid-template-columns: minmax(0, 1fr); } }
 
 
 .panel:not(.learning-panel) > .wio-demo { padding: 0 24px 14px; }

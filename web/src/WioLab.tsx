@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { wioLabs, wioSketchMaxBytes, wioSupportedCode, type WioLabId } from "../../src/wio-labs";
 import { blankBoard, defaultBoardInput, type BoardButton, type BoardSnapshot } from "./wio-board";
 import type { SimulatorRequest, SimulatorResponse } from "./wio-simulator.worker";
+import { SketchEditor } from "./SketchEditor";
 import "./wio-lab.css";
 
 function readDraft(key: string, fallback: string) {
@@ -111,11 +112,16 @@ function useBuzzerSound(on: boolean) {
   return { enabled, failed, toggle };
 }
 
-export default function WioLab({ lab, draftKey, disabled, submit }: {
-  lab: WioLabId; draftKey: string; disabled?: boolean; submit?: (source: string) => Promise<void>;
-}) {
-  const preset = wioLabs[lab];
-  const [source, setSource] = useState(() => readDraft(draftKey, preset.starter));
+type WioLabProps =
+  { lab: WioLabId; draftKey: string; disabled?: boolean; submit?: (source: string) => Promise<void>; reviewSource?: never } |
+  { lab: WioLabId | null; reviewSource: string; draftKey?: never; disabled?: never; submit?: never };
+
+export default function WioLab({ lab, draftKey, disabled, submit, reviewSource }: WioLabProps) {
+  const preset = lab ? wioLabs[lab] : null;
+  const editorId = useId();
+  const reviewing = reviewSource !== undefined;
+  const [draft, setDraft] = useState(() => draftKey === undefined ? "" : readDraft(draftKey, preset?.starter ?? ""));
+  const source = reviewSource ?? draft;
   const [draftSaved, setDraftSaved] = useState(true);
   const [board, setBoard] = useState(blankBoard);
   const [mode, setMode] = useState<"idle" | "run" | "check">("idle");
@@ -132,9 +138,10 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
   const validSize = source.trim().length > 0 && sourceBytes <= wioSketchMaxBytes;
 
   useEffect(() => {
-    try { localStorage.setItem(draftKey, source); setDraftSaved(true); }
+    if (draftKey === undefined) return;
+    try { localStorage.setItem(draftKey, draft); setDraftSaved(true); }
     catch { setDraftSaved(false); }
-  }, [draftKey, source]);
+  }, [draftKey, draft]);
 
   useEffect(() => {
     function release() {
@@ -159,7 +166,9 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
   }
 
   function run(nextMode: "run" | "check") {
-    if (!validSize) return;
+    const message: SimulatorRequest | null = nextMode === "run" ? { type: "start", source, inputs: input.current }
+      : lab ? { type: "check", lab, source } : null;
+    if (!validSize || !message) return;
     stop();
     setNotice(undefined);
     if (nextMode === "run") setBoard(blankBoard);
@@ -197,7 +206,7 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
     };
     worker.onerror = () => fail("เปิดตัวจำลองไม่ได้ ลองโหลดหน้าใหม่");
     setMode(nextMode);
-    send(nextMode === "run" ? { type: "start", source, inputs: input.current } : { type: "check", lab, source });
+    send(message);
   }
 
   function updateButton(button: BoardButton, down: boolean) {
@@ -236,7 +245,7 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
   function changeSource(next: string) {
     if (mode !== "idle") stop();
     setNotice(undefined);
-    setSource(next);
+    setDraft(next);
   }
 
   function download() {
@@ -262,15 +271,14 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
 
   return <section className="wio-lab" aria-label="ห้องปฏิบัติการ Wio Terminal">
     <header className="wio-lab-header">
-      <div><p className="eyebrow">WIO TERMINAL LAB</p><h3>{preset.title}</h3></div>
+      <div><p className="eyebrow">WIO TERMINAL LAB</p><h3>{reviewing ? "ตัวจำลองงานนักเรียน" : preset?.title}</h3></div>
       <span className="wio-state" data-running={mode === "run"}>{mode === "run" ? "กำลังรัน" : mode === "check" ? "กำลังตรวจ" : "หยุดอยู่"}</span>
     </header>
     <div className="wio-workbench">
       <div className="wio-editor">
-        <label htmlFor="wio-sketch">Arduino sketch (.ino)</label>
-        <textarea id="wio-sketch" dir="ltr" spellCheck={false} autoCapitalize="off" autoComplete="off"
-          maxLength={wioSketchMaxBytes} value={source} onChange={(event) => changeSource(event.target.value)} />
-        <small className="muted">{draftSaved ? "เก็บฉบับร่างในเบราว์เซอร์นี้" : "เบราว์เซอร์นี้บันทึกฉบับร่างไม่ได้ กรุณาดาวน์โหลดไฟล์"}</small>
+        <label htmlFor={editorId}>{reviewing ? "โค้ดที่นักเรียนส่ง (.ino)" : "Arduino sketch (.ino)"}</label>
+        <SketchEditor id={editorId} source={source} onChange={reviewing ? undefined : changeSource} />
+        {!reviewing && <small className="muted">{draftSaved ? "เก็บฉบับร่างในเบราว์เซอร์นี้" : "เบราว์เซอร์นี้บันทึกฉบับร่างไม่ได้ กรุณาดาวน์โหลดไฟล์"}</small>}
       </div>
       <div className="wio-peripherals">
         <div className="wio-device">
@@ -318,12 +326,14 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
     <div className="wio-actions">
       <button type="button" className="button button-primary" onClick={() => run("run")} disabled={!validSize || mode !== "idle"}>รันโค้ด</button>
       <button type="button" className="button button-quiet" disabled={mode === "idle"} onClick={stop}>หยุด</button>
-      <button type="button" className="button button-quiet" disabled={!validSize || mode === "check"} onClick={() => run("check")}>ตรวจฝึก</button>
-      <button type="button" className="button button-quiet" onClick={() => {
-        if (source !== preset.starter && !window.confirm("คืนโค้ดเริ่มต้นหรือไม่? ฉบับร่างในเบราว์เซอร์จะถูกแทนที่")) return;
-        changeSource(preset.starter); setBoard(blankBoard);
-      }}>คืนโค้ดเริ่มต้น</button>
-      <button type="button" className="button button-quiet" disabled={!validSize} onClick={download}>ดาวน์โหลด .ino</button>
+      {!reviewing && preset && <>
+        <button type="button" className="button button-quiet" disabled={!validSize || mode === "check"} onClick={() => run("check")}>ตรวจฝึก</button>
+        <button type="button" className="button button-quiet" onClick={() => {
+          if (source !== preset.starter && !window.confirm("คืนโค้ดเริ่มต้นหรือไม่? ฉบับร่างในเบราว์เซอร์จะถูกแทนที่")) return;
+          changeSource(preset.starter); setBoard(blankBoard);
+        }}>คืนโค้ดเริ่มต้น</button>
+        <button type="button" className="button button-quiet" disabled={!validSize} onClick={download}>ดาวน์โหลด .ino</button>
+      </>}
       {submit && <button type="button" className="button button-primary" disabled={!validSize || disabled || sending} onClick={() => void sendSketch()}>{sending ? "กำลังส่ง…" : "ส่งไฟล์ .ino ให้ครู"}</button>}
     </div>
     {sourceBytes > wioSketchMaxBytes && <p role="alert" className="wio-notice" data-error>โค้ดต้องมีขนาดไม่เกิน 16 KiB</p>}
@@ -332,7 +342,7 @@ export default function WioLab({ lab, draftKey, disabled, submit }: {
       <summary>คำสั่งที่รองรับ</summary>
       <ul>{wioSupportedCode.map(({ label, commands }) => <li key={label}><strong>{label}</strong> · {commands}</li>)}</ul>
       <p>เมื่อโฟกัสสวิตช์ห้าทิศทาง ใช้ปุ่มลูกศรเพื่อเปลี่ยนทิศ และใช้ Enter หรือ Space กดปุ่มที่เลือกอยู่ เปิดเสียงบัซเซอร์ได้จากแผงควบคุม</p>
-      {submit ? <p>การตรวจฝึกไม่คิดคะแนน กดส่งได้แม้ยังตรวจไม่ผ่าน ทุกครั้งที่ส่งจะเก็บเป็นไฟล์ใหม่</p>
+      {reviewing ? <p>รันโค้ดจากไฟล์ที่ส่งเพื่อประกอบการตรวจงาน</p> : submit ? <p>การตรวจฝึกไม่คิดคะแนน กดส่งได้แม้ยังตรวจไม่ผ่าน ทุกครั้งที่ส่งจะเก็บเป็นไฟล์ใหม่</p>
         : <p>โค้ดทดลองเก็บแยกจากงานของนักเรียน ใช้ทดสอบตัวอย่างก่อนนำไปใส่ในบทเรียน</p>}
       <p>ดาวน์โหลดเพื่อลองคอมไพล์และทดสอบกับบอร์ดจริงได้</p>
     </details>

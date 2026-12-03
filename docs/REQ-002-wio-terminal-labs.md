@@ -15,6 +15,12 @@ Teachers open a classroom, go to **งานและไฟล์ → สร้�
 
 Students open the assignment to edit the Arduino starter, run the simulated board, and try the practice check. The board has an LED, three active-low buttons, a 320 × 240 LCD in landscape, a 0–1023 light slider, a five-way switch, a buzzer, and a Serial Monitor. Use touch or focus the five-way switch to use the arrow keys. Press Enter or Space to activate the focused switch button. The buzzer starts muted. **เปิดเสียง** enables a simulated tone, with a visual indicator available throughout the run. The draft is local to that account and assignment in the current browser. Students can download the sketch or submit it even if the practice check fails. Each submission is a new private `.ino` file. Teachers expand the student’s row under **งานและไฟล์ → ตรวจงานและให้คะแนน** and choose **ดูโค้ด** to read a sketch in the browser or **ดาวน์โหลด** to open it in Arduino IDE. Published marks appear in the gradebook.
 
+## Run a submitted sketch
+
+Open **งานและไฟล์ → ตรวจงานและให้คะแนน**, expand a student, and choose **เปิดในตัวจำลอง → รันโค้ด** next to a saved sketch. The teacher can interact with the virtual board and read Serial Monitor. The editor and **ดูโค้ด** show line numbers for matching simulator diagnostics. Review runs the saved sketch read-only and leaves the teacher’s and student’s drafts and marks intact.
+
+For duplicate submissions, compare the send times and sizes, check the unwanted files for that student, and confirm **ลบไฟล์ที่เลือก**. Review any failed removals before retrying.
+
 ## Demonstrate a lab
 
 Teachers can open **ทดลองตัวจำลอง** on a Wio assignment under **งานและไฟล์** or in the lesson editor. Paste a sketch and choose **รันโค้ด** to test it or demonstrate it to the class. Each demo draft is local to the teacher's browser and separate from student work.
