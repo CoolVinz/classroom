@@ -1887,6 +1887,74 @@ describe("student submission API", () => {
       expect((await learningRequest(bulkPath, "PATCH", teacherHeaders, { archived: true })).status).toBe(200);
       expect((await learningRequest(previewPath)).status).toBe(404);
       expect((await releaseBulk(confirmed.token)).status).toBe(404);
+
+      const missingPath = `/classrooms/${emptyRoom}/missing-work`;
+      const missingReport = async () => {
+        const response = await learningRequest(missingPath);
+        expect(response.status).toBe(200);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        return response.json();
+      };
+      expect(await missingReport()).toEqual({ activeStudentCount: 0, assignments: [], students: [] });
+      expect((await learningRequest(missingPath, "GET", otherTeacherHeaders)).status).toBe(404);
+      expect((await learningRequest(missingPath, "GET", studentHeaders)).status).toBe(401);
+
+      const [supported, independent, unnumbered, inactive, reportGroupSet, reportGroup, older, newer, archived] = Array.from({ length: 9 }, () => randomUUID());
+      await sql`INSERT INTO classroom.students (id, classroom_id, display_name, student_number, student_code, account_id, archived_at) VALUES
+        (${independent}, ${emptyRoom}, 'Student upload', 10, '0010', ${accountId}, NULL),
+        (${supported}, ${emptyRoom}, 'Teacher upload', 2, '0002', NULL, NULL),
+        (${unnumbered}, ${emptyRoom}, 'No number', NULL, '0042', NULL, NULL),
+        (${inactive}, ${emptyRoom}, 'Archived member', 1, '0001', NULL, NOW())`;
+      expect(await missingReport()).toEqual({ activeStudentCount: 3, assignments: [], students: [] });
+      await sql`INSERT INTO classroom.group_sets (id, classroom_id, title, student_limit, status)
+        VALUES (${reportGroupSet}, ${emptyRoom}, 'Report team set', 2, 'locked')`;
+      await sql`INSERT INTO classroom.student_groups (id, group_set_id, classroom_id, name)
+        VALUES (${reportGroup}, ${reportGroupSet}, ${emptyRoom}, 'One team')`;
+      await sql`INSERT INTO classroom.group_memberships (group_set_id, classroom_id, group_id, student_id)
+        VALUES (${reportGroupSet}, ${emptyRoom}, ${reportGroup}, ${supported}),
+          (${reportGroupSet}, ${emptyRoom}, ${reportGroup}, ${unnumbered})`;
+      await sql`INSERT INTO classroom.assignments (id, classroom_id, title, group_set_id, created_at, archived_at) VALUES
+        (${older}, ${emptyRoom}, 'Group design', ${reportGroupSet}, NOW() - INTERVAL '1 day', NULL),
+        (${newer}, ${emptyRoom}, 'Individual sketch', NULL, NOW(), NULL),
+        (${archived}, ${emptyRoom}, 'Archived assignment', NULL, NOW(), NOW())`;
+      await sql`INSERT INTO classroom.files
+        (classroom_id, assignment_id, student_id, uploaded_by, kind, original_name, storage_name, media_type, size_bytes) VALUES
+        (${emptyRoom}, ${older}, ${supported}, ${teacherId}, 'model', 'teacher.stl', ${randomUUID()}, 'model/stl', 10),
+        (${emptyRoom}, ${newer}, NULL, ${teacherId}, 'worksheet', 'prompt.pdf', ${randomUUID()}, 'application/pdf', 10),
+        (${emptyRoom}, ${newer}, ${unnumbered}, NULL, 'working', 'draft.blend', ${randomUUID()}, 'application/x-blender', 10)`;
+      await sql`INSERT INTO classroom.assignment_assessments (classroom_id, assignment_id, student_id,
+          published_score, published_max_score, published_feedback, published_reviewed_file_ids, published_revision, published_at)
+        VALUES (${emptyRoom}, ${newer}, ${supported}, 20, 100, '', '{}', 1, NOW())`;
+      async function uploadReportSubmission() {
+        const body = new FormData();
+        body.set("file", new File(["%PDF-1.7\nwork"], "design.pdf", { type: "application/pdf" }));
+        const response = await app.handle(new Request(`http://localhost/api/student/classrooms/${emptyRoom}/assignments/${older}/files`, {
+          method: "POST", headers: studentHeaders, body,
+        }));
+        expect(response.status).toBe(200);
+        return (await response.json() as { id: string }).id;
+      }
+      const firstCopy = await uploadReportSubmission();
+      const secondCopy = await uploadReportSubmission();
+      const supportedRow = { studentId: supported, studentNumber: 2, studentCode: "0002", displayName: "Teacher upload", missingAssignmentIds: [newer] };
+      const independentRow = { studentId: independent, studentNumber: 10, studentCode: "0010", displayName: "Student upload", missingAssignmentIds: [newer] };
+      const unnumberedRow = { studentId: unnumbered, studentNumber: null, studentCode: "0042", displayName: "No number", missingAssignmentIds: [newer, older] };
+      expect(await missingReport()).toEqual({
+        activeStudentCount: 3,
+        assignments: [{ id: newer, title: "Individual sketch" }, { id: older, title: "Group design" }],
+        students: [supportedRow, independentRow, unnumberedRow],
+      });
+      expect((await learningRequest("/files/" + firstCopy, "DELETE")).status).toBe(200);
+      expect(await missingReport()).toMatchObject({ students: [supportedRow, independentRow, unnumberedRow] });
+      expect((await learningRequest("/files/" + secondCopy, "DELETE")).status).toBe(200);
+      expect(await missingReport()).toMatchObject({ students: [supportedRow, { ...independentRow, missingAssignmentIds: [newer, older] }, unnumberedRow] });
+      expect((await learningRequest(`/classrooms/${emptyRoom}/assignments/${newer}`, "PATCH", teacherHeaders, { archived: true })).status).toBe(200);
+      expect(await missingReport()).toMatchObject({
+        assignments: [{ id: older, title: "Group design" }],
+        students: [{ ...independentRow, missingAssignmentIds: [older] }, { ...unnumberedRow, missingAssignmentIds: [older] }],
+      });
+      await sql`UPDATE classroom.classrooms SET archived_at = NOW() WHERE id = ${emptyRoom}`;
+      expect((await learningRequest(missingPath)).status).toBe(404);
     } finally {
       if (workingTriggerInstalled) {
         await sql.unsafe(`DROP TRIGGER IF EXISTS ${workingTriggerName} ON classroom.files`).simple().catch(() => {});

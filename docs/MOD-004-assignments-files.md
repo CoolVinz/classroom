@@ -16,6 +16,8 @@ In **ตรวจงานและให้คะแนน**, **เผยแพ
 
 Only the published score and its published maximum snapshot are included in the class gradebook (MOD-008); private drafts stay in the assignment review screen.
 
+Under **รายงาน → งานที่ยังไม่ส่ง**, teachers can search the active roster for students missing any active file assignments. A submission or model attributed to the student counts, including a teacher upload on their behalf. Each assignment is checked individually for each student, including group assignments. Grades, worksheets, and Blender working files do not clear missing work. Refresh to recalculate from the current roster and file records.
+
 Assignments can select a [Wio Terminal lab preset](REQ-002-wio-terminal-labs.md). The student workspace runs a bounded Arduino subset in a browser worker. Practice checks give immediate feedback without awarding marks. Student `.ino` uploads require an active lab assignment and valid UTF-8 within 16 KiB and the configured file limit. Sketches use the normal private submission, file quota, and marking workflow.
 
 Teachers can view numbered source or run each saved sketch read-only in the Wio simulator from the student’s expanded review. The simulator reads through the existing private content route. Teachers can select and delete several submitted files for one student after confirmation. Each file uses the existing deletion route, so partial failures are reported and remaining failed selections can be retried. Working files and worksheets have their own controls. Deletion preserves scores and feedback.
@@ -56,6 +58,7 @@ Assignments can also use **Teachable Machine · จำแนกรูปภา�
 
 ```text
 UI and assignment limits: web/src/ClassroomWork.tsx
+Missing work report: web/src/MissingWorkReport.tsx, GET /api/classrooms/:classroomId/missing-work in src/routes/coursework.ts
 Teachable Machine assignment training, preview, and inference: web/src/TeachableAssignmentLab.tsx, web/src/TeachableImageLab.tsx, web/src/teachable-image.worker.ts, src/teachable-archive.ts
 Wio workspace and interpreter: web/src/WioLab.tsx, web/src/wio-board.ts, web/src/wio-sketch.ts, src/wio-labs.ts
 Wio preset migration and tests: src/db/migrations/029_wio_terminal_labs.sql, web/src/wio-board.test.ts

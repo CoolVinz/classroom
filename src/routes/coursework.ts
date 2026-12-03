@@ -84,6 +84,49 @@ async function verifyGroupSet(tx: postgres.TransactionSql, classroomId: string, 
 }
 
 export const courseworkRoutes = new Elysia({ prefix: "/api" })
+  .get("/classrooms/:classroomId/missing-work", async ({ params, request, set }) => {
+    const actor = await requireActor(request);
+    const [report] = await sql`
+      WITH room AS (
+        SELECT id FROM classroom.classrooms
+        WHERE id = ${params.classroomId} AND owner_id = ${actor.id} AND archived_at IS NULL
+      ), assignments AS (
+        SELECT a.id, a.title, a.created_at FROM classroom.assignments a
+        JOIN room ON a.classroom_id = room.id WHERE a.archived_at IS NULL
+      ), roster AS (
+        SELECT s.id, s.display_name, s.student_number, s.student_code FROM classroom.students s
+        JOIN room ON s.classroom_id = room.id WHERE s.archived_at IS NULL
+      ), submitted AS (
+        SELECT DISTINCT f.student_id, f.assignment_id FROM classroom.files f
+        JOIN room ON f.classroom_id = room.id
+        JOIN assignments a ON f.assignment_id = a.id
+        JOIN roster s ON f.student_id = s.id
+        WHERE f.kind IN ('model', 'submission')
+      ), missing AS (
+        SELECT s.id AS student_id, array_agg(a.id ORDER BY a.created_at DESC, a.id) AS assignment_ids
+        FROM roster s CROSS JOIN assignments a
+        LEFT JOIN submitted f ON f.student_id = s.id AND f.assignment_id = a.id
+        WHERE f.assignment_id IS NULL
+        GROUP BY s.id
+      )
+      SELECT (SELECT COUNT(*)::int FROM roster) AS "activeStudentCount",
+        COALESCE((
+          SELECT json_agg(json_build_object('id', a.id, 'title', a.title) ORDER BY a.created_at DESC, a.id)
+          FROM assignments a
+        ), '[]'::json) AS assignments,
+        COALESCE((
+          SELECT json_agg(json_build_object(
+            'studentId', s.id, 'studentNumber', s.student_number, 'studentCode', s.student_code,
+            'displayName', s.display_name, 'missingAssignmentIds', m.assignment_ids
+          ) ORDER BY s.student_number NULLS LAST, s.display_name, s.id)
+          FROM roster s JOIN missing m ON m.student_id = s.id
+        ), '[]'::json) AS students
+      FROM room
+    `;
+    if (!report) throw new HttpError(404, "ไม่พบห้องเรียนนี้");
+    set.headers["cache-control"] = "no-store";
+    return report;
+  }, { params: t.Object({ classroomId: t.String({ format: "uuid" }) }) })
   .get("/classrooms/:classroomId/assignments", async ({ params, request }) => {
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);

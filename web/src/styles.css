@@ -155,6 +155,24 @@
 
 
 .assessment-file { min-width: 0; }
+.missing-work-body { padding: 0 clamp(1rem, 3vw, 1.5rem) 1.25rem; }
+.missing-work-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; margin: 0 0 1rem; }
+.missing-work-totals > div { padding: .65rem clamp(.55rem, 2vw, .9rem); border: 1px solid var(--line); border-radius: .65rem; background: #f3f8f6; }
+.missing-work-totals dt, .missing-work-totals small { color: var(--muted); font-size: .8rem; }
+.missing-work-totals dd { margin: .1rem 0 0; font-size: 1.3rem; font-weight: 700; }
+.missing-work-search { display: grid; gap: .25rem; max-width: 23rem; margin-bottom: .8rem; font-size: .86rem; }
+.missing-work-search input { min-width: 0; min-height: 44px; padding: .45rem .65rem; border: 1px solid #9daea6; border-radius: .5rem; color: var(--ink); font: inherit; }
+.missing-work-students { margin: 0; padding: 0; list-style: none; }
+.missing-work-student { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: .65rem 1rem; padding: .8rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.missing-work-identity { display: flex; gap: .6rem; align-items: flex-start; }
+.missing-work-identity small { display: block; }
+.missing-work-count { color: #5e5141; font-size: .86rem; }
+.missing-work-assignments { padding-inline-start: 1.1rem; margin: .25rem 0 0; }
+.missing-work-empty { margin: .85rem 0; color: var(--muted); text-align: center; }
+@media (max-width: 600px) {
+  .missing-work-student { grid-template-columns: minmax(0, 1fr); }
+  .missing-work-student > :last-child { margin-inline-start: calc(34px + .6rem); }
+}
 .submission-review > header { flex-wrap: wrap; gap: .75rem; }
 .assessment-release { margin: 0 0 .85rem; padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .7rem; background: #f3f8f6; }
 .assessment-release h4, .assessment-release p { margin: 0 0 .45rem; }

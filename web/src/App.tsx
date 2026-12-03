@@ -23,6 +23,7 @@ import { StudentAttendance } from "./StudentAttendance";
 import "./learning.css";
 import { enterGalleryFullscreen } from "./gallery-fullscreen";
 import { ClassGradebook } from "./ClassGradebook";
+import { MissingWorkReport } from "./MissingWorkReport";
 import { TeacherLiveActivities, liveActivityPath } from "./LiveActivityLinks";
 import { ClassroomLearning, type LearningTarget } from "./ClassroomLearning";
 const LiveActivityPage = lazy(() => import("./LiveActivityPage"));
@@ -41,7 +42,7 @@ type AttendanceStudent = Omit<Student, "id"> & {
   inClassSubmissionAt: string | null;
 };
 type View = "home" | "classes" | "summary" | "teachers" | "lessons" | "quizzes" | "worksheets";
-type ClassTab = "attendance" | "students" | "groups" | "assignments" | "gradebook" | "summary" | "world" | "live" | "learning" | "random";
+type ClassTab = "attendance" | "students" | "groups" | "assignments" | "gradebook" | "missing-work" | "summary" | "world" | "live" | "learning" | "random";
 const statuses: Status[] = ["present", "absent", "late", "excused"];
 const labels: Record<Status, string> = { present: "มาเรียน", absent: "ขาด", late: "สาย", excused: "ลา" };
 const bangkokDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" });
@@ -232,7 +233,7 @@ function ClassList({ rooms, create, open, busy, onError, allowTest }: {
 const classSections = [
   { label: "การสอน", items: [["learning", "บทเรียนและกิจกรรม"], ["assignments", "งานและไฟล์"], ["live", "กิจกรรมสด"], ["world", "โลกเสมือน"]] },
   { label: "นักเรียน", items: [["attendance", "บันทึกการเข้าเรียน"], ["students", "รายชื่อนักเรียน"], ["groups", "จัดกลุ่ม"], ["random", "สุ่มนักเรียนและกลุ่ม"]] },
-  { label: "รายงาน", items: [["gradebook", "สมุดคะแนน"], ["summary", "สรุปผล"]] },
+  { label: "รายงาน", items: [["gradebook", "สมุดคะแนน"], ["missing-work", "งานที่ยังไม่ส่ง"], ["summary", "สรุปผล"]] },
 ] as const;
 
 function ClassNavigation({ tab, select }: { tab: ClassTab; select: (value: ClassTab) => void }) {
@@ -257,7 +258,9 @@ function ClassDetail({ room, user, refresh, back, onOpenWorld, logout, onError, 
   async function archive() { if (!window.confirm("เก็บห้องเรียนนี้เข้าคลังหรือไม่? ประวัติและรายชื่อจะยังอยู่")) return; try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ archived: true }) }); await refresh(); back(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เก็บห้องเรียนไม่สำเร็จ"); } }
   async function rename(event: FormEvent) { event.preventDefault(); try { await api("/classrooms/" + room.id, { method: "PATCH", body: JSON.stringify({ name }) }); setEditing(false); await refresh(); } catch (reason) { onError(reason instanceof Error ? reason.message : "เปลี่ยนชื่อไม่สำเร็จ"); } }
   return <><button className="back-link" onClick={back}>‹ ห้องเรียนทั้งหมด</button><div className="room-detail-heading"><div className="room-emblem">{room.name.slice(0, 1)}</div><div className="room-detail-copy"><p className="eyebrow">{room.isTest ? "ห้องเรียนทดสอบ" : "พื้นที่ดูแลของคุณ"}</p>{editing ? <form className="rename-form" onSubmit={rename}><input value={name} onChange={(e) => setName(e.target.value)} autoFocus/><Button>บันทึก</Button><Button tone="quiet" type="button" onClick={() => setEditing(false)}>ยกเลิก</Button></form> : <><h1>{room.name}</h1><p className="muted">{room.studentCount} นักเรียน</p></>}</div><div className="room-detail-actions">{!room.isTest && <ClassroomQrButton classroomId={room.id} name={room.name} passwordMode={room.studentAuthMode === "password"} />}<button className="text-button" onClick={() => setEditing(true)}>เปลี่ยนชื่อ</button><Button tone="quiet" onClick={archive}>เก็บห้องเรียน</Button></div></div>
-    <ClassNavigation tab={tab} select={(next) => { if (next === "world") onOpenWorld(); setTab(next); }}/>{tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "random" && <Suspense fallback={<p className="inline-loading">กำลังเปิดตัวสุ่ม…</p>}><RandomPicker key={room.id} classroomId={room.id} classroomName={room.name} teacherId={user.id}/></Suspense>}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "learning" && <ClassroomLearning classroomId={room.id} openItem={openLearning} openLive={openLive}/> }{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
+    <ClassNavigation tab={tab} select={(next) => { if (next === "world") onOpenWorld(); setTab(next); }}/>
+    {tab === "missing-work" && <MissingWorkReport classroomId={room.id}/>}
+    {tab === "attendance" && <Attendance room={room} onError={onError}/ >}{tab === "students" && <Roster room={room} refresh={refresh} onError={onError}/ >}{tab === "groups" && <ClassroomGroups classroomId={room.id} onError={onError}/ >}{tab === "random" && <Suspense fallback={<p className="inline-loading">กำลังเปิดตัวสุ่ม…</p>}><RandomPicker key={room.id} classroomId={room.id} classroomName={room.name} teacherId={user.id}/></Suspense>}{tab === "assignments" && <ClassroomWork teacherId={user.id} room={room} onError={onError}/ >}{tab === "learning" && <ClassroomLearning classroomId={room.id} openItem={openLearning} openLive={openLive}/> }{tab === "gradebook" && <ClassGradebook classroomId={room.id} onError={onError}/ >}{tab === "summary" && <RoomSummary room={room}/ >}{tab === "live" && <TeacherLiveActivities key={room.id} classroomId={room.id}/ >}{tab === "world" && <Suspense fallback={<p className="inline-loading"><i className="spinner"/>กำลังเปิดโลกเสมือน…</p>}><GalleryWorld classroomId={room.id} user={user} close={() => setTab("attendance")} logout={logout}/></Suspense>}</>;
 }
 
 function Attendance({ room, onError }: { room: Classroom; onError: (message: string) => void }) {
