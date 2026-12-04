@@ -57,6 +57,7 @@ describe("student submission API", () => {
     const { galleryRoutes } = await import("./routes/gallery");
     const { teacherToolRoutes } = await import("./routes/teacher-tools");
     const { classroomSupportRoutes } = await import("./routes/classroom-support");
+    const { rosterToolRoutes } = await import("./routes/roster-tools");
     const [{ authRoutes }, { studentAuthRoutes }, { classroomRoutes }, { courseworkRoutes }, { studentCourseworkRoutes }, { attendanceScheduleRoutes }, { studentAttendanceRoutes }, { lessonPageApiRoutes }, { quizRoutes, studentQuizRoutes }, { gradebookRoutes }, { groupSetRoutes }, { handleAppError }] = await Promise.all([
       import("./routes/auth"), import("./routes/student-auth"), import("./routes/classrooms"),
       import("./routes/coursework"), import("./routes/student-coursework"), import("./routes/attendance-schedule"), import("./routes/student-attendance"),
@@ -66,7 +67,7 @@ describe("student submission API", () => {
       import("./routes/group-sets"), import("./error-handler"),
     ]);
     const { ensureUploadRoot, cleanupUnusedLessonImages } = await import("./file-storage");
-    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes).use(classroomSupportRoutes);
+    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes).use(classroomSupportRoutes).use(rosterToolRoutes);
     const teacherId = randomUUID(); const accountId = randomUUID();
     const roomA = randomUUID(); const roomB = randomUUID(); const emptyRoom = randomUUID();
     const studentA = randomUUID(); const studentB = randomUUID(); const studentC = randomUUID(); const studentD = randomUUID();
@@ -2020,6 +2021,79 @@ describe("student submission API", () => {
       expect(await (await learningRequest(studentQueue, "GET", studentHeaders)).json()).toEqual({ open: true, status: "helping", position: null });
       expect((await learningRequest(requestPath, "PATCH", teacherHeaders, { status: "resolved" })).status).toBe(200);
       expect(await (await learningRequest(studentQueue, "GET", studentHeaders)).json()).toEqual({ open: true, status: null, position: null });
+
+      const seatPath = `/classrooms/${roomA}/tools/seating`;
+      expect((await learningRequest(seatPath, "GET", otherTeacherHeaders)).status).toBe(404);
+      expect((await learningRequest(seatPath, "PUT", teacherHeaders, { rows: 2, columns: 2, revision: 0 })).status).toBe(200);
+      const putSeat = (seat: number, studentId: string | null, revision: number) =>
+        learningRequest(seatPath + "/seat", "PUT", teacherHeaders, { seat, studentId, revision });
+      expect((await putSeat(1, studentA, 1)).status).toBe(200);
+      expect((await putSeat(2, studentB, 2)).status).toBe(200);
+      expect((await putSeat(2, studentA, 2)).status).toBe(409);
+      expect((await putSeat(2, studentA, 3)).status).toBe(200);
+      const seating = await (await learningRequest(seatPath)).json();
+      expect(seating.students).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: studentA, seat: 2 }), expect.objectContaining({ id: studentB, seat: 1 }),
+      ]));
+      expect((await learningRequest(seatPath, "PUT", teacherHeaders, { rows: 1, columns: 1, revision: 4 })).status).toBe(409);
+
+      const tallyPath = `/classrooms/${roomA}/tools/participation`;
+      const tally = { day: "2026-12-04", studentId: studentA, category: "answered", delta: 1 };
+      const increments = await Promise.all([1, 2].map(() => learningRequest(tallyPath, "POST", teacherHeaders, tally)));
+      expect(increments.map(({ status }) => status)).toEqual([200, 200]);
+      expect((await learningRequest(tallyPath, "POST", teacherHeaders, { ...tally, day: "2026-02-30" })).status).toBe(422);
+      expect((await learningRequest(tallyPath, "POST", otherTeacherHeaders, tally)).status).toBe(404);
+      expect(await (await learningRequest(tallyPath, "POST", teacherHeaders, { ...tally, delta: -1 })).json()).toEqual({ count: 1 });
+      expect(await (await learningRequest(tallyPath + "?day=2026-12-05")).json()).toContainEqual(expect.objectContaining({ id: studentA, answered: 0 }));
+
+      const [rotationSet, rotationGroupA, rotationGroupB] = Array.from({ length: 3 }, () => randomUUID());
+      await sql`INSERT INTO classroom.group_sets (id, classroom_id, title, student_limit, status)
+        VALUES (${rotationSet}, ${roomA}, 'Rotation groups', 4, 'locked')`;
+      await sql`INSERT INTO classroom.student_groups (id, group_set_id, classroom_id, name) VALUES
+        (${rotationGroupA}, ${rotationSet}, ${roomA}, 'Alpha'), (${rotationGroupB}, ${rotationSet}, ${roomA}, 'Beta')`;
+      await sql`INSERT INTO classroom.group_memberships (group_set_id, classroom_id, group_id, student_id) VALUES
+        (${rotationSet}, ${roomA}, ${rotationGroupA}, ${studentA}), (${rotationSet}, ${roomA}, ${rotationGroupB}, ${studentB})`;
+      const rotationPath = `/classrooms/${roomA}/tools/rotation`;
+      expect((await learningRequest(rotationPath, "POST", teacherHeaders, { groupSetId: rotationSet, stations: ["Code"], minutes: 1, revision: 0 })).status).toBe(200);
+      await sql`UPDATE classroom.student_groups SET name = 'Changed' WHERE id = ${rotationGroupA}`;
+      await sql`UPDATE classroom.lab_rotations SET ends_at = NOW() - INTERVAL '1 minute' WHERE classroom_id = ${roomA}`;
+      const waitingRotation = await (await learningRequest(rotationPath)).json();
+      expect(waitingRotation.rotation).toMatchObject({ round: 0, teams: expect.arrayContaining(["Alpha", "Beta"]) });
+      const advance = (revision: number) => learningRequest(rotationPath + "/advance", "POST", teacherHeaders, { revision });
+      expect((await Promise.all([advance(1), advance(1)])).map(({ status }) => status).sort()).toEqual([200, 409]);
+      expect((await advance(2)).status).toBe(200);
+      expect((await (await learningRequest(rotationPath)).json()).rotation).toMatchObject({ round: 2, endsAt: null });
+
+      const equipmentPath = "/teacher-tools/equipment";
+      const addedEquipment = await learningRequest(equipmentPath, "POST", teacherHeaders, { tag: "WIO-1", title: "Wio Terminal" });
+      expect(addedEquipment.status).toBe(200);
+      expect((await learningRequest(equipmentPath, "POST", teacherHeaders, { tag: "wio-1", title: "Duplicate" })).status).toBe(409);
+      expect(await (await learningRequest(equipmentPath, "GET", otherTeacherHeaders)).json()).toEqual({ items: [], loans: [] });
+      const itemId = (await addedEquipment.json() as { id: string }).id;
+      const borrowers = [randomUUID(), randomUUID()];
+      await sql`INSERT INTO classroom.students (id, classroom_id, display_name) VALUES
+        (${borrowers[0]}, ${roomA}, 'Borrower A'), (${borrowers[1]}, ${roomB}, 'Borrower B')`;
+      const borrow = (classroomId: string, studentId: string) => learningRequest(equipmentPath + "/" + itemId + "/checkout",
+        "POST", teacherHeaders, { classroomId, studentId, dueOn: "2026-12-05", note: "Kit checked" });
+      const borrowed = await Promise.all([borrow(roomA, borrowers[0]), borrow(roomB, borrowers[1])]);
+      expect(borrowed.map(({ status }) => status).sort()).toEqual([200, 409]);
+      const winningClassroom = borrowed[0].ok ? roomA : roomB;
+      const winningBorrower = borrowed[0].ok ? borrowers[0] : borrowers[1];
+      const winningLoan = await (borrowed.find(({ ok }) => ok)!).json() as { id: string };
+      expect((await learningRequest(`/classrooms/${winningClassroom}/students/${winningBorrower}`, "DELETE")).status).toBe(200);
+      const returnPath = equipmentPath + "/loans/" + winningLoan.id + "/return";
+      expect((await learningRequest(returnPath, "POST", teacherHeaders, { note: "Returned intact" })).status).toBe(200);
+      expect((await (await learningRequest(equipmentPath)).json()).loans).toContainEqual(expect.objectContaining({
+        id: winningLoan.id, classroomId: winningClassroom, studentName: null, dueOn: "2026-12-05", returnNote: "Returned intact",
+      }));
+
+      expect((await learningRequest(`/classrooms/${roomA}/students/${studentA}`, "PATCH", teacherHeaders, { archived: true })).status).toBe(200);
+      expect((await putSeat(3, studentA, 4)).status).toBe(404);
+      expect((await learningRequest(tallyPath, "POST", teacherHeaders, tally)).status).toBe(404);
+      expect(await (await learningRequest(tallyPath + "?day=2026-12-04")).json()).toContainEqual(expect.objectContaining({
+        id: studentA, archived: true, answered: 1,
+      }));
+      expect(await sql`SELECT seat FROM classroom.seat_assignments WHERE student_id = ${studentA}`).toHaveLength(0);
     } finally {
       if (workingTriggerInstalled) {
         await sql.unsafe(`DROP TRIGGER IF EXISTS ${workingTriggerName} ON classroom.files`).simple().catch(() => {});

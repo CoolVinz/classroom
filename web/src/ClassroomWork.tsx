@@ -5,6 +5,7 @@ import { api } from "./api";
 import { FileThumbnail } from "./FileThumbnail";
 import { generateThumbnail } from "./thumbnail-jobs";
 import { AssignmentAssessment } from "./AssignmentAssessment";
+import { ChecklistField, checklistFromText } from "./SupportTools";
 import { WioDemo } from "./WioDemo";
 
 const ModelPreview = lazy(() => import("./ModelPreview"));
@@ -70,16 +71,11 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
 
   async function saveAssignment(event: FormEvent) {
     event.preventDefault();
-    const submissionChecklist = [...new Set(checklist.split(/\r?\n/).map((item) => item.trim()).filter(Boolean))];
-    if (submissionChecklist.length > 12 || submissionChecklist.some((item) => item.length > 120)) {
-      onError("รายการตรวจก่อนส่งมีได้ไม่เกิน 12 ข้อ ข้อละไม่เกิน 120 ตัวอักษร");
-      return;
-    }
-    const body = JSON.stringify({
-      title, instructions, submissionChecklist, maxScore: Number(maxScore), wioLab: lab && lab !== teachableLab ? lab : null,
-      teachableImageLab: lab === teachableLab, groupSetId: groupSetId || null,
-    });
     try {
+      const body = JSON.stringify({
+        title, instructions, submissionChecklist: checklistFromText(checklist), maxScore: Number(maxScore),
+        wioLab: lab && lab !== teachableLab ? lab : null, teachableImageLab: lab === teachableLab, groupSetId: groupSetId || null,
+      });
       if (creating) {
         const next = await api<Assignment>("/classrooms/" + room.id + "/assignments", { method: "POST", body });
         await loadAssignments(); setSelectedId(next.id); setCreating(false);
@@ -151,8 +147,7 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
     {availableGroups.map((set) => <option key={set.id} value={set.id}>{set.title}</option>)}
     {groupSetId && !availableGroups.some((set) => set.id === groupSetId) && <option value={groupSetId}>{linkedGroup?.title ?? "ชุดกลุ่มเดิม"} · ไม่ได้เปิดใช้งาน</option>}
   </select><small>นักเรียนส่งงานและได้รับคะแนนแยกกัน โมเดลแสดงรวมกันได้ในนิทรรศการกลุ่ม</small></label>;
-  const checklistField = <label>รายการตรวจก่อนส่ง<textarea value={checklist} rows={3} maxLength={1452}
-    placeholder="หนึ่งข้อต่อบรรทัด" onChange={(event) => setChecklist(event.target.value)} /></label>;
+  const checklistField = <ChecklistField value={checklist} onChange={setChecklist} />;
   const visibleAssignments = assignments.filter((assignment) => showArchived || !assignment.archived);
   const accept = kind === "model" ? ".stl,.obj,.glb,.gltf" : ".pdf,.png,.jpg,.jpeg,.doc,.docx";
 

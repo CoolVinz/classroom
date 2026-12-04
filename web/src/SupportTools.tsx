@@ -126,3 +126,49 @@ export function SubmissionChecklist({ items }: { items: string[] }) {
     }} />{item}</label>)}
   </fieldset>;
 }
+
+export function checklistFromText(text: string) {
+  const items = [...new Set(text.split(/\r?\n/).map((item) => item.trim()).filter(Boolean))];
+  if (items.length > 12 || items.some((item) => item.length > 120)) {
+    throw new Error("รายการตรวจก่อนส่งมีได้ไม่เกิน 12 ข้อ ข้อละไม่เกิน 120 ตัวอักษร");
+  }
+  return items;
+}
+
+export function ChecklistField({ value, onChange, disabled }: { value: string; onChange: (value: string) => void; disabled?: boolean }) {
+  return <label>รายการตรวจก่อนส่ง<textarea value={value} rows={3} maxLength={1452} disabled={disabled}
+    placeholder="หนึ่งข้อต่อบรรทัด" onChange={(event) => onChange(event.target.value)} /></label>;
+}
+
+export function ChecklistTool({ room }: { room: UtilityRoom }) {
+  const path = "/classrooms/" + room.id + "/assignments";
+  const assignments = useToolResource<{ id: string; title: string; archived: boolean; submissionChecklist: string[] }[]>(path);
+  const action = useToolAction();
+  const [id, setId] = useState("");
+  const [draft, setDraft] = useState<string>();
+  const [saved, setSaved] = useState(false);
+  const active = assignments.data?.filter(({ archived }) => !archived) ?? [];
+  const assignment = active.find((entry) => entry.id === id) ?? active[0];
+  const text = draft ?? assignment?.submissionChecklist.join("\n") ?? "";
+  return <section className="panel">
+    <header className="panel-heading"><h2>รายการตรวจก่อนส่ง · {room.name}</h2></header>
+    <div className="tool-body">
+      {(assignments.error || action.error) && <p className="form-error" role="alert">{action.error || assignments.error}</p>}
+      {saved && <p role="status">บันทึกรายการตรวจแล้ว</p>}
+      {assignment ? <form className="tool-stack" onSubmit={(event) => {
+        event.preventDefault();
+        void action.run(async () => {
+          await api(path + "/" + assignment.id, { method: "PATCH", body: JSON.stringify({ submissionChecklist: checklistFromText(text) }) });
+          setSaved(true); assignments.reload();
+        });
+      }}>
+        <label>งาน<select aria-label="เลือกงานสำหรับรายการตรวจ" value={assignment.id} disabled={action.busy}
+          onChange={(event) => { setId(event.target.value); setDraft(undefined); setSaved(false); }}>
+          {active.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
+        </select></label>
+        <ChecklistField value={text} disabled={action.busy} onChange={(value) => { setDraft(value); setSaved(false); }} />
+        <div><button className="button button-primary" disabled={action.busy}>บันทึกรายการตรวจ</button></div>
+      </form> : assignments.data ? <p className="muted">ไม่มีงานที่เปิดอยู่</p> : !assignments.error && <p role="status">กำลังโหลด…</p>}
+    </div>
+  </section>;
+}

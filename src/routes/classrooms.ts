@@ -177,6 +177,8 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
           WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         if (body.archived) {
           if (room.isTest && student.accountId) await revokeTestStudentAccess(tx, student.accountId);
+          await tx`DELETE FROM classroom.seat_assignments
+            WHERE student_id = ${params.studentId} AND classroom_id = ${params.classroomId}`;
           await tx`UPDATE classroom.help_requests SET status = 'withdrawn'
             WHERE student_id = ${params.studentId} AND classroom_id = ${params.classroomId} AND status IN ('waiting', 'helping')`;
           await tx`DELETE FROM classroom.group_memberships WHERE student_id = ${params.studentId}`;

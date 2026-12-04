@@ -1,0 +1,115 @@
+import { useState } from "react";
+import { api } from "./api";
+import type { UtilityRoom } from "./ClassroomUtilities";
+import { useToolAction, useToolResource } from "./utility-ui";
+
+type Item = { id: string; tag: string; title: string; archived: boolean; revision: number };
+type Loan = {
+  id: string; itemId: string; classroomName: string; studentName: string | null; dueOn: string | null;
+  borrowedAt: string; returnedAt: string | null; checkoutNote: string; returnNote: string;
+};
+type Borrower = { id: string; displayName: string; studentNumber: number | null; archived: boolean };
+const path = "/teacher-tools/equipment";
+const newItem: Item = { id: "", tag: "", title: "", archived: false, revision: 0 };
+const dateLabel = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeZone: "Asia/Bangkok" });
+const showDate = (value: string) => dateLabel.format(new Date(value));
+
+export function EquipmentTool({ room }: { room?: UtilityRoom }) {
+  const inventory = useToolResource<{ items: Item[]; loans: Loan[] }>(path);
+  const roster = useToolResource<Borrower[]>(room ? "/classrooms/" + room.id + "/students" : "");
+  const action = useToolAction();
+  const [item, setItem] = useState(newItem);
+  const [checkout, setCheckout] = useState<{ itemId: string; studentId: string; dueOn: string; note: string }>();
+  const [returning, setReturning] = useState<{ id: string; note: string }>();
+  function saveItem(entry: Item) {
+    void action.run(async () => {
+      const { id, tag, title, archived, revision } = entry;
+      await api(path + (id ? "/" + id : ""), {
+        method: id ? "PUT" : "POST", body: JSON.stringify(id ? { tag, title, archived, revision } : { tag, title }),
+      });
+      if (id === item.id) setItem(newItem);
+      inventory.reload();
+    });
+  }
+  function borrow() {
+    if (!checkout || !room) return;
+    void action.run(async () => {
+      await api(path + "/" + checkout.itemId + "/checkout", { method: "POST", body: JSON.stringify({
+        classroomId: room.id, studentId: checkout.studentId, dueOn: checkout.dueOn || null, note: checkout.note,
+      }) });
+      setCheckout(undefined); inventory.reload();
+    });
+  }
+  function returnItem() {
+    if (!returning) return;
+    void action.run(async () => {
+      await api(path + "/loans/" + returning.id + "/return", { method: "POST", body: JSON.stringify({ note: returning.note }) });
+      setReturning(undefined); inventory.reload();
+    });
+  }
+  const loansByItem = new Map<string, Loan[]>();
+  for (const loan of inventory.data?.loans ?? []) {
+    const entries = loansByItem.get(loan.itemId) ?? [];
+    entries.push(loan); loansByItem.set(loan.itemId, entries);
+  }
+  return <section className="panel">
+    <header className="panel-heading"><h2>ยืมคืนอุปกรณ์</h2><button className="button button-quiet" onClick={inventory.reload}>โหลดใหม่</button></header>
+    <div className="tool-body">
+      {(inventory.error || roster.error || action.error) && <p role="alert" className="form-error">{action.error || inventory.error || roster.error}</p>}
+      <form className="tool-inline" onSubmit={(event) => { event.preventDefault(); saveItem(item); }}>
+        <label>รหัสอุปกรณ์<input required maxLength={50} value={item.tag} disabled={action.busy} onChange={(event) => setItem({ ...item, tag: event.target.value })} /></label>
+        <label>ชื่ออุปกรณ์<input required maxLength={120} value={item.title} disabled={action.busy} onChange={(event) => setItem({ ...item, title: event.target.value })} /></label>
+        <button className="button button-primary" disabled={action.busy}>{item.id ? "บันทึกการแก้ไข" : "เพิ่มอุปกรณ์"}</button>
+        {item.id && <button className="button button-quiet" type="button" onClick={() => setItem(newItem)}>ยกเลิก</button>}
+      </form>
+      {!inventory.data && !inventory.error && <p role="status">กำลังโหลด…</p>}
+      {inventory.data?.items.length === 0 && <p className="muted">ยังไม่มีอุปกรณ์</p>}
+      {inventory.data?.items.map((entry) => {
+        const loans = loansByItem.get(entry.id) ?? [];
+        const open = loans.find((loan) => !loan.returnedAt);
+        return <article className="tool-equipment" key={entry.id}>
+          <div className="tool-row">
+            <div><strong>{entry.tag} · {entry.title}</strong>
+              <small>{open ? (open.studentName ?? "ลบนักเรียนแล้ว") + " · " + open.classroomName + (open.dueOn ? " · คืนภายใน " + showDate(open.dueOn) : "") : entry.archived ? "เก็บเข้าคลังแล้ว" : "พร้อมให้ยืม"}</small></div>
+            <button className="button button-quiet" disabled={action.busy} onClick={() => setItem(entry)}>แก้ไขอุปกรณ์</button>
+            {open ? <button className="button button-primary" disabled={action.busy} onClick={() => {
+              setCheckout(undefined); setReturning({ id: open.id, note: "" });
+            }}>รับคืน</button> : <>
+              {!entry.archived && <button className="button button-primary" disabled={action.busy || !room || !roster.data?.some((s) => !s.archived)} onClick={() => {
+                setReturning(undefined); setCheckout({ itemId: entry.id, studentId: "", dueOn: "", note: "" });
+              }}>ให้ยืม</button>}
+              <button className="button button-quiet" disabled={action.busy} onClick={() => saveItem({ ...entry, archived: !entry.archived })}>{entry.archived ? "นำกลับมาใช้" : "เก็บอุปกรณ์"}</button>
+            </>}
+          </div>
+          {checkout?.itemId === entry.id && room && <form className="tool-stack" onSubmit={(event) => { event.preventDefault(); borrow(); }}>
+            <strong>ให้ยืมในห้อง {room.name}</strong>
+            <label>ผู้ยืม<select aria-label="เลือกผู้ยืม" required value={checkout.studentId} disabled={action.busy} onChange={(event) => setCheckout({ ...checkout, studentId: event.target.value })}>
+              <option value="">เลือกนักเรียน</option>
+              {roster.data?.filter((student) => !student.archived).map((student) => <option value={student.id} key={student.id}>
+                {student.studentNumber ?? "—"} · {student.displayName}
+              </option>)}
+            </select></label>
+            <label>กำหนดคืน<input type="date" value={checkout.dueOn} disabled={action.busy} onChange={(event) => setCheckout({ ...checkout, dueOn: event.target.value })} /></label>
+            <label>สภาพก่อนยืม<textarea maxLength={500} value={checkout.note} disabled={action.busy} onChange={(event) => setCheckout({ ...checkout, note: event.target.value })} /></label>
+            <div className="tool-inline"><button className="button button-primary" disabled={action.busy}>ยืนยันให้ยืม</button>
+              <button type="button" className="button button-quiet" disabled={action.busy} onClick={() => setCheckout(undefined)}>ยกเลิก</button></div>
+          </form>}
+          {open && returning?.id === open.id && <form className="tool-stack" onSubmit={(event) => { event.preventDefault(); returnItem(); }}>
+            <label>สภาพตอนคืน<textarea maxLength={500} value={returning.note} disabled={action.busy} onChange={(event) => setReturning({ ...returning, note: event.target.value })} /></label>
+            <div className="tool-inline"><button className="button button-primary" disabled={action.busy}>บันทึกรับคืน</button>
+              <button type="button" className="button button-quiet" disabled={action.busy} onClick={() => setReturning(undefined)}>ยกเลิก</button></div>
+          </form>}
+          {loans.length > 0 && <details><summary>ประวัติยืมคืน ({loans.length})</summary>
+            <ul>{loans.map((loan) => <li key={loan.id}>
+              <strong>{loan.studentName ?? "ลบนักเรียนแล้ว"} · {loan.classroomName}</strong>
+              <div>ยืม {showDate(loan.borrowedAt)}{loan.dueOn ? " · กำหนดคืน " + showDate(loan.dueOn) : ""}
+                {loan.returnedAt ? " · คืนแล้ว " + showDate(loan.returnedAt) : " · ยังไม่คืน"}</div>
+              {loan.checkoutNote && <small className="tool-text">ก่อนยืม · {loan.checkoutNote}</small>}
+              {loan.returnNote && <small className="tool-text">ตอนคืน · {loan.returnNote}</small>}
+            </li>)}</ul>
+          </details>}
+        </article>;
+      })}
+    </div>
+  </section>;
+}

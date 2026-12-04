@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { QrTool } from "./QrTool";
 import { CountdownTool, ProjectorBoard } from "./ProjectionTools";
-import { FeedbackBank, HelpQueue } from "./SupportTools";
+import { ChecklistTool, FeedbackBank, HelpQueue } from "./SupportTools";
+import { SeatingPlan, LabRotation, ParticipationTally } from "./RosterTools";
+import { EquipmentTool } from "./EquipmentTool";
 import "./classroom-utilities.css";
 
 const tools = [
@@ -10,6 +12,11 @@ const tools = [
   { id: "board", label: "กระดานฉาย", classroom: true },
   { id: "help", label: "คิวขอความช่วยเหลือ", classroom: true },
   { id: "feedback", label: "คลังข้อความให้คะแนน", classroom: false },
+  { id: "checklist", label: "รายการตรวจก่อนส่ง", classroom: true },
+  { id: "seating", label: "ผังที่นั่ง", classroom: true },
+  { id: "equipment", label: "ยืมคืนอุปกรณ์", classroom: true },
+  { id: "rotation", label: "หมุนฐานปฏิบัติการ", classroom: true },
+  { id: "participation", label: "นับการมีส่วนร่วม", classroom: true },
 ] as const;
 export type UtilityRoom = { id: string; name: string };
 
@@ -35,5 +42,10 @@ export default function ClassroomUtilities({ rooms, teacherId }: { rooms: Utilit
     {tool === "board" && room && <ProjectorBoard key={room.id} room={room} />}
     {tool === "help" && room && <HelpQueue key={room.id} room={room} />}
     {tool === "feedback" && <FeedbackBank />}
+    {tool === "checklist" && room && <ChecklistTool key={room.id} room={room} />}
+    {tool === "seating" && room && <SeatingPlan key={room.id} room={room} />}
+    {tool === "equipment" && <EquipmentTool key={room?.id ?? "no-classroom"} room={room} />}
+    {tool === "rotation" && room && <LabRotation key={room.id} room={room} />}
+    {tool === "participation" && room && <ParticipationTally key={room.id} room={room} />}
   </div>;
 }

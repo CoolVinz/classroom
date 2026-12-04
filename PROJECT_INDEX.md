@@ -33,7 +33,7 @@ Project-document rows are rated LOW/LOW; module rows below describe implementati
 | MOD-008 | Class gradebook | [docs/MOD-008-gradebook.md](docs/MOD-008-gradebook.md) | Class roster grade grid for published assignment marks, completed quizzes, worksheets, and manual score columns | `gradebook, class-scores, manual-marks, totals, Excel` | HIGH | HIGH | MOD-002, MOD-004, MOD-006, MOD-009, DAT-001 |
 | MOD-009 | Worksheet activities | [docs/MOD-009-worksheets.md](docs/MOD-009-worksheets.md) | Classroom worksheets with AI draft import, resumable answers, lesson embedding, and automatic grading | `worksheets, AI-import, lesson-activities, typed-answers, scores` | HIGH | HIGH | MOD-002, MOD-005, MOD-008, DAT-001 |
 | MOD-010 | Live classroom activities | [docs/MOD-010-live-activities.md](docs/MOD-010-live-activities.md) | 2D classroom activities including quizzes, polls, moderation, mystery boxes, and reaction sprints | `live-activities, avatars, Colyseus, quiz, poll, word-cloud, mystery-box, reaction-sprint` | HIGH | HIGH | MOD-001, MOD-003, MOD-005, MOD-006, MOD-007, MOD-008, DAT-001, OPS-001 |
-| MOD-011 | Teacher utilities | [docs/MOD-011-teacher-utilities.md](docs/MOD-011-teacher-utilities.md) | Saved QR codes, countdowns, and classroom projector boards | `teacher-tools, QR, projection, timer` | MEDIUM | MEDIUM | MOD-001, MOD-002 |
+| MOD-011 | Teacher utilities | [docs/MOD-011-teacher-utilities.md](docs/MOD-011-teacher-utilities.md) | Saved QR codes, projection, help, seating, equipment, rotations, checklists, feedback, and participation | `teacher-tools, QR, projection, roster, lab` | MEDIUM | MEDIUM | MOD-001, MOD-002, MOD-004 |
 
 ## Retrieval
 
