@@ -31,6 +31,20 @@ export function toolError(reason: unknown) {
   return reason instanceof Error ? reason.message : "ทำรายการไม่สำเร็จ กรุณาลองอีกครั้ง";
 }
 
+export function useToolAction() {
+  const running = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function run(action: () => Promise<void>) {
+    if (running.current) return;
+    running.current = true; setBusy(true); setError("");
+    try { await action(); }
+    catch (reason) { setError(toolError(reason)); }
+    finally { running.current = false; setBusy(false); }
+  }
+  return { busy, error, run };
+}
+
 export function ToolProjector({ title, children }: { title: string; children: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();

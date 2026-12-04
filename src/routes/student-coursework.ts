@@ -51,7 +51,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
   .get("/assignments", async ({ request }) => {
     const actor = await requireStudent(request);
     return sql`
-      SELECT a.id AS "assignmentId", a.title, a.instructions, a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
+      SELECT a.id AS "assignmentId", a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
         gs.id AS "groupSetId", g.name AS "groupName",
         c.id AS "classroomId", c.name AS "classroomName",
         a.created_at AS "createdAt", q.published_score AS "publishedScore",

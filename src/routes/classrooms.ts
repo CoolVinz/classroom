@@ -77,6 +77,9 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
       await sql.begin(async (tx) => {
         await tx`UPDATE classroom.classrooms SET archived_at = ${body.archived ? sql`NOW()` : sql`NULL`} WHERE id = ${params.classroomId} AND owner_id = ${actor.id}`;
         if (body.archived) {
+          await tx`UPDATE classroom.help_requests SET status = 'withdrawn'
+            WHERE classroom_id = ${params.classroomId} AND status IN ('waiting', 'helping')`;
+          await tx`UPDATE classroom.help_queues SET is_open = FALSE WHERE classroom_id = ${params.classroomId}`;
           await tx`UPDATE classroom.attendance_presence SET active_view = NULL WHERE classroom_id = ${params.classroomId}`;
           if (room.isTest) await revokeClassroomTesters(tx, params.classroomId);
           await tx`DELETE FROM classroom.student_sessions WHERE account_id IN
@@ -174,6 +177,8 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
           WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         if (body.archived) {
           if (room.isTest && student.accountId) await revokeTestStudentAccess(tx, student.accountId);
+          await tx`UPDATE classroom.help_requests SET status = 'withdrawn'
+            WHERE student_id = ${params.studentId} AND classroom_id = ${params.classroomId} AND status IN ('waiting', 'helping')`;
           await tx`DELETE FROM classroom.group_memberships WHERE student_id = ${params.studentId}`;
           await tx`DELETE FROM classroom.student_groups g WHERE g.creator_student_id = ${params.studentId} AND NOT EXISTS (SELECT 1 FROM classroom.group_memberships m WHERE m.group_id = g.id)`;
         }

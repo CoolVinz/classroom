@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { QrTool } from "./QrTool";
 import { CountdownTool, ProjectorBoard } from "./ProjectionTools";
+import { FeedbackBank, HelpQueue } from "./SupportTools";
 import "./classroom-utilities.css";
 
 const tools = [
   { id: "qr", label: "รหัส QR", classroom: false },
   { id: "timer", label: "จับเวลาถอยหลัง", classroom: false },
   { id: "board", label: "กระดานฉาย", classroom: true },
+  { id: "help", label: "คิวขอความช่วยเหลือ", classroom: true },
+  { id: "feedback", label: "คลังข้อความให้คะแนน", classroom: false },
 ] as const;
 export type UtilityRoom = { id: string; name: string };
 
@@ -30,5 +33,7 @@ export default function ClassroomUtilities({ rooms, teacherId }: { rooms: Utilit
     {tool === "qr" && <QrTool />}
     {tool === "timer" && <CountdownTool teacherId={teacherId} />}
     {tool === "board" && room && <ProjectorBoard key={room.id} room={room} />}
+    {tool === "help" && room && <HelpQueue key={room.id} room={room} />}
+    {tool === "feedback" && <FeedbackBank />}
   </div>;
 }

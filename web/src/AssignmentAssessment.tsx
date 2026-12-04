@@ -1,3 +1,4 @@
+import { FeedbackInsert } from "./SupportTools";
 import { teachableImageMediaType } from "../../src/teachable-image";
 import { lazy, Suspense, useEffect, useId, useState, type FormEvent } from "react";
 import { wioSketchMediaType, type WioLabId } from "../../src/wio-labs";
@@ -301,6 +302,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
           <form className="assessment-form" onSubmit={(event) => void saveDraft(event)}>
             <label>คะแนน<input type="number" min="0" max={max} step="0.01" value={score} onChange={(event) => setScore(event.target.value)} readOnly={bulkBusy === "publish"} required/><small>จาก {max} คะแนน</small></label>
             <label>ความคิดเห็น<textarea maxLength={5000} rows={3} value={feedback} onChange={(event) => setFeedback(event.target.value)} readOnly={bulkBusy === "publish"}/></label>
+            <FeedbackInsert key={student.studentId} value={feedback} onChange={setFeedback} disabled={assessmentBusy} />
             <div className="assessment-actions"><button className="button button-primary" disabled={assessmentBusy || filesLoading || !validScore}>{busy ? "กำลังบันทึก…" : "บันทึกฉบับร่าง"}</button><button className="button button-quiet" type="button" disabled={assessmentBusy || filesLoading || !student.draftUpdatedAt || student.draftHasNewWork || score === ""} onClick={() => void publish(student)}>เผยแพร่คะแนน</button>{student.publishedAt && <button className="text-button" type="button" disabled={assessmentBusy} onClick={() => void unpublish(student)}>ซ่อนคะแนน</button>}</div>
           </form>
           {student.publishedScore !== null && <p className="assessment-published">คะแนนที่นักเรียนเห็น: {Number(student.publishedScore)} / {Number(student.publishedMaxScore)}{student.publishedFeedback ? " · " + student.publishedFeedback : ""}</p>}

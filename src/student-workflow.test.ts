@@ -56,6 +56,7 @@ describe("student submission API", () => {
     const { worksheetRoutes, studentWorksheetRoutes } = await import("./routes/worksheets");
     const { galleryRoutes } = await import("./routes/gallery");
     const { teacherToolRoutes } = await import("./routes/teacher-tools");
+    const { classroomSupportRoutes } = await import("./routes/classroom-support");
     const [{ authRoutes }, { studentAuthRoutes }, { classroomRoutes }, { courseworkRoutes }, { studentCourseworkRoutes }, { attendanceScheduleRoutes }, { studentAttendanceRoutes }, { lessonPageApiRoutes }, { quizRoutes, studentQuizRoutes }, { gradebookRoutes }, { groupSetRoutes }, { handleAppError }] = await Promise.all([
       import("./routes/auth"), import("./routes/student-auth"), import("./routes/classrooms"),
       import("./routes/coursework"), import("./routes/student-coursework"), import("./routes/attendance-schedule"), import("./routes/student-attendance"),
@@ -65,7 +66,7 @@ describe("student submission API", () => {
       import("./routes/group-sets"), import("./error-handler"),
     ]);
     const { ensureUploadRoot, cleanupUnusedLessonImages } = await import("./file-storage");
-    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes);
+    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes).use(classroomSupportRoutes);
     const teacherId = randomUUID(); const accountId = randomUUID();
     const roomA = randomUUID(); const roomB = randomUUID(); const emptyRoom = randomUUID();
     const studentA = randomUUID(); const studentB = randomUUID(); const studentC = randomUUID(); const studentD = randomUUID();
@@ -1978,6 +1979,47 @@ describe("student submission API", () => {
       expect((await learningRequest(boardPath, "PUT", teacherHeaders, board)).status).toBe(409);
       expect((await learningRequest(boardPath, "GET", studentHeaders)).status).toBe(401);
       expect(await (await learningRequest(boardPath)).json()).toEqual({ ...board, revision: 1 });
+
+      const snippetPath = "/teacher-tools/feedback";
+      const snippet = { title: "Units", feedback: "Check the units." };
+      const snippetResponse = await learningRequest(snippetPath, "POST", teacherHeaders, snippet);
+      expect(snippetResponse.status).toBe(200);
+      const snippetId = (await snippetResponse.json() as { id: string }).id;
+      expect(await (await learningRequest(snippetPath, "GET", otherTeacherHeaders)).json()).toEqual([]);
+      expect((await learningRequest(snippetPath, "GET", studentHeaders)).status).toBe(401);
+      expect((await learningRequest(snippetPath + "/" + snippetId, "PUT", teacherHeaders, { ...snippet, feedback: "Check again.", revision: 1 })).status).toBe(200);
+      expect((await learningRequest(snippetPath + "/" + snippetId, "DELETE", teacherHeaders, { revision: 2 })).status).toBe(200);
+
+      const checklistResponse = await learningRequest(`/classrooms/${roomA}/assignments`, "POST", teacherHeaders,
+        { title: "Checklist", submissionChecklist: ["Check units", " Pack textures ", "Check units"] });
+      expect(checklistResponse.status).toBe(200);
+      const checklistAssignment = await checklistResponse.json() as { id: string };
+      expect(checklistAssignment).toMatchObject({ submissionChecklist: ["Check units", "Pack textures"] });
+      const visibleChecklists = await (await learningRequest("/student/assignments", "GET", studentHeaders)).json();
+      expect(visibleChecklists).toContainEqual(expect.objectContaining({ assignmentId: checklistAssignment.id, submissionChecklist: ["Check units", "Pack textures"] }));
+      const checklistUpload = new FormData();
+      checklistUpload.set("file", new File(["%PDF-1.7\nunchecked submission"], "work.pdf", { type: "application/pdf" }));
+      expect((await app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${checklistAssignment.id}/files`, {
+        method: "POST", headers: studentHeaders, body: checklistUpload,
+      }))).status).toBe(200);
+
+      const staffQueue = `/classrooms/${roomA}/tools/help`;
+      const studentQueue = `/student/classrooms/${roomA}/help`;
+      expect((await learningRequest(studentQueue, "POST", studentHeaders)).status).toBe(409);
+      expect((await learningRequest(staffQueue, "PUT", otherTeacherHeaders, { open: true })).status).toBe(404);
+      expect((await learningRequest(staffQueue, "PUT", teacherHeaders, { open: true })).status).toBe(200);
+      const repeatedHelp = await Promise.all([1, 2].map(() => learningRequest(studentQueue, "POST", studentHeaders)));
+      expect(repeatedHelp.map(({ status }) => status)).toEqual([200, 200]);
+      expect(await (await learningRequest(studentQueue, "GET", studentHeaders)).json()).toEqual({ open: true, status: "waiting", position: 1 });
+      expect((await learningRequest(`/student/classrooms/${roomB}/help`, "POST", studentHeaders)).status).toBe(404);
+      expect((await learningRequest(staffQueue, "GET", studentHeaders)).status).toBe(401);
+      const helpRequests = (await (await learningRequest(staffQueue)).json()).requests as { id: string }[];
+      expect(helpRequests).toHaveLength(1);
+      const requestPath = staffQueue + "/" + helpRequests[0].id;
+      expect((await learningRequest(requestPath, "PATCH", teacherHeaders, { status: "helping" })).status).toBe(200);
+      expect(await (await learningRequest(studentQueue, "GET", studentHeaders)).json()).toEqual({ open: true, status: "helping", position: null });
+      expect((await learningRequest(requestPath, "PATCH", teacherHeaders, { status: "resolved" })).status).toBe(200);
+      expect(await (await learningRequest(studentQueue, "GET", studentHeaders)).json()).toEqual({ open: true, status: null, position: null });
     } finally {
       if (workingTriggerInstalled) {
         await sql.unsafe(`DROP TRIGGER IF EXISTS ${workingTriggerName} ON classroom.files`).simple().catch(() => {});

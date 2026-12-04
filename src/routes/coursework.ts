@@ -76,6 +76,8 @@ const wioLab = t.Optional(t.Nullable(t.Union(wioLabIds.map((id) => t.Literal(id)
 const assignmentParams = t.Object({ classroomId: t.String({ format: "uuid" }), assignmentId: t.String({ format: "uuid" }) });
 const teachableImageLab = t.Optional(t.Boolean());
 const groupSetId = t.Optional(t.Nullable(t.String({ format: "uuid" })));
+const submissionChecklist = t.Optional(t.Array(t.String({ maxLength: 120 }), { maxItems: 12 }));
+const checklistItems = (items: string[]) => [...new Set(items.map((item) => item.trim()).filter(Boolean))];
 
 async function verifyGroupSet(tx: postgres.TransactionSql, classroomId: string, id: string) {
   const [set] = await tx`SELECT id FROM classroom.group_sets
@@ -131,7 +133,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
     return sql`
-      SELECT a.id, a.title, a.instructions, a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.max_score AS "maxScore", a.archived_at IS NOT NULL AS archived,
+      SELECT a.id, a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.max_score AS "maxScore", a.archived_at IS NOT NULL AS archived,
         a.created_at AS "createdAt", COUNT(f.id) FILTER (WHERE f.kind <> 'working')::int AS "fileCount"
       FROM classroom.assignments a
       LEFT JOIN classroom.files f ON f.assignment_id = a.id
@@ -149,13 +151,13 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     return sql.begin(async (tx) => {
       if (body.groupSetId) await verifyGroupSet(tx, params.classroomId, body.groupSetId);
       const [assignment] = await tx`
-        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id)
-        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null})
+        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, submission_checklist)
+        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null}, ${checklistItems(body.submissionChecklist ?? [])}::text[])
         RETURNING id, title, instructions, wio_lab AS "wioLab", teachable_image_lab AS "teachableImageLab",
-          group_set_id AS "groupSetId", max_score AS "maxScore", created_at AS "createdAt"`;
+          group_set_id AS "groupSetId", max_score AS "maxScore", created_at AS "createdAt", submission_checklist AS "submissionChecklist"`;
       return assignment;
     });
-  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId }) })
+  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId, submissionChecklist }) })
   .patch("/classrooms/:classroomId/assignments/:assignmentId", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
@@ -186,6 +188,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         UPDATE classroom.assignments SET
           title = COALESCE(${body.title === undefined ? null : cleanText(body.title, 120)}, title),
           instructions = COALESCE(${body.instructions ?? null}, instructions),
+          submission_checklist = COALESCE(${body.submissionChecklist ? checklistItems(body.submissionChecklist) : null}::text[], submission_checklist),
           wio_lab = ${nextWioLab}, teachable_image_lab = ${nextTeachableLab},
           max_score = COALESCE(${body.maxScore ?? null}, max_score),
           group_set_id = ${body.groupSetId === undefined ? assignment.groupSetId : body.groupSetId},
@@ -195,7 +198,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       `;
     });
     return { ok: true };
-  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId, archived: t.Optional(t.Boolean()) }) })
+  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId, submissionChecklist, archived: t.Optional(t.Boolean()) }) })
   .get("/classrooms/:classroomId/assignments/:assignmentId/assessments", async ({ params, query, request }) => {
     const actor = await requireActor(request);
     await ownedAssignment(params.classroomId, params.assignmentId, actor.id, true);

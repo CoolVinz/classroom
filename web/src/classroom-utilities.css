@@ -117,3 +117,8 @@
 .tool-board :is(h3,p) { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .tool-board section { border-top: 1px solid #527076; padding-top: .7rem; }
 .tool-board h3 { color: #a9f0d8; }
+.tool-text { white-space: pre-wrap; }
+.submission-checklist { margin: .75rem clamp(1rem, 3vw, 1.5rem); padding: .65rem .85rem; border: 1px solid var(--line); border-radius: .6rem; }
+.submission-checklist legend { font-weight: 650; }
+.submission-checklist label { display: flex; gap: .5rem; padding: .25rem 0; overflow-wrap: anywhere; }
+.submission-checklist input { flex: 0 0 auto; align-self: start; margin-top: .25rem; }

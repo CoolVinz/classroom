@@ -1,3 +1,4 @@
+import { StudentHelpQueue, SubmissionChecklist } from "./SupportTools";
 import { StudioIcon } from "./StudioIcon";
 import { teachableImageMediaType } from "../../src/teachable-image";
 import type { WioLabId } from "../../src/wio-labs";
@@ -15,7 +16,7 @@ const TeachableImageLab = lazy(() => import("./TeachableImageLab"));
 const TeachableAssignmentLab = lazy(() => import("./TeachableAssignmentLab"));
 export type StudentUser = { id: string; username: string; displayName: string; role: "student"; isTester?: boolean };
 type ClassroomMembership = { classroomId: string; classroomName: string };
-type Assignment = { assignmentId: string; classroomId: string; classroomName: string; title: string; instructions: string; wioLab: WioLabId | null; teachableImageLab: boolean; groupSetId: string | null; groupName: string | null; submissionCount: number; publishedScore: number | string | null; publishedMaxScore: number | string | null; publishedFeedback: string | null; publishedAt: string | null; newWork: boolean };
+type Assignment = { assignmentId: string; classroomId: string; classroomName: string; title: string; instructions: string; submissionChecklist: string[]; wioLab: WioLabId | null; teachableImageLab: boolean; groupSetId: string | null; groupName: string | null; submissionCount: number; publishedScore: number | string | null; publishedMaxScore: number | string | null; publishedFeedback: string | null; publishedAt: string | null; newWork: boolean };
 type StudentFile = { id: string; kind: "worksheet" | "model" | "submission" | "working"; originalName: string; mediaType: string; sizeBytes: number | string; createdAt: string; studentSubmission: boolean; thumbnailAvailable: boolean; materialAvailable: boolean };
 type GalleryClass = { classroomId: string; classroomName: string; entryMode: "submission" | "approval"; requiredAssignmentId: string | null; requiredAssignmentTitle: string | null; hasSubmission: boolean; approved: boolean; entryAllowed: boolean };
 const uploadTypes = ".pdf,.png,.jpg,.jpeg,.doc,.docx,.stl,.obj,.glb,.gltf";
@@ -59,6 +60,7 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
   const selected = visibleAssignments.find((item) => item.assignmentId === selectedId) ?? visibleAssignments[0];
   const assignmentId = selected?.assignmentId;
   const classroomId = selected?.classroomId;
+  const helpRoom = classrooms.find((room) => room.classroomId === (classroomFilter || classroomId)) ?? classrooms[0];
   const filesAreCurrent = !!fileList && fileList.assignmentId === assignmentId;
   const files = filesAreCurrent ? fileList.files : [];
   const workingFile = files.find((file) => file.kind === "working");
@@ -241,6 +243,7 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
         </div>}
         {!refreshingClassrooms && !classroomError && classrooms.length === 0 && <p className="assignment-empty muted">ยังไม่มีห้องเรียนที่เชื่อมกับบัญชีของคุณ</p>}
       </section>
+      {activityReady && helpRoom && <StudentHelpQueue key={helpRoom.classroomId} classroomId={helpRoom.classroomId} classroomName={helpRoom.classroomName} />}
       <StudentAttendance refreshVersion={activityRevision ? activityRevision + fileRevision : 0}/>
       {activityReady && classrooms.length > 0 && <StudentLearning classrooms={classrooms} classroomId={classroomFilter} refreshVersion={activityRevision} />}
       <StudentGroups refreshVersion={activityRevision} onError={setError}/>
@@ -258,6 +261,7 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
         })}</div> : <p className="assignment-empty muted">{classroomFilter ? "ยังไม่มีงานในห้องเรียนนี้" : "ยังไม่มีงานที่เปิดอยู่"}</p>}
       </section>
       {selected && <section className="panel" key={assignmentId}><header className="panel-heading"><div><p className="eyebrow">{selected.classroomName}</p><h2>{selected.title}</h2>{selected.groupSetId && <p className="muted">{selected.groupName ? `กลุ่มของคุณ · ${selected.groupName}` : "คุณยังไม่มีกลุ่ม · ส่งงานรายบุคคลได้ตามปกติ"}</p>}{selected.instructions && <p className="muted assignment-instructions">{selected.instructions}</p>}</div></header>
+        {!!selected.submissionChecklist?.length && <SubmissionChecklist key={JSON.stringify(selected.submissionChecklist)} items={selected.submissionChecklist} />}
         {selected.publishedScore !== null && selected.publishedScore !== undefined && <div className="student-assessment"><strong>คะแนน: {Number(selected.publishedScore)} / {Number(selected.publishedMaxScore)}</strong>{selected.publishedFeedback && <p>{selected.publishedFeedback}</p>}{selected.newWork && <small>มีไฟล์งานใหม่รอครูตรวจ</small>}</div>}
         {selected.wioLab && <StudentWioLab studentId={user.id} classroomId={selected.classroomId} assignmentId={selected.assignmentId}
           lab={selected.wioLab} disabled={busy} onSubmitting={setBusy} onSubmitted={async () => {
