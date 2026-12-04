@@ -28,6 +28,7 @@ import { TeacherLiveActivities, liveActivityPath } from "./LiveActivityLinks";
 import { ClassroomLearning, type LearningTarget } from "./ClassroomLearning";
 const LiveActivityPage = lazy(() => import("./LiveActivityPage"));
 const RandomPicker = lazy(() => import("./RandomPicker"));
+const ClassroomUtilities = lazy(() => import("./ClassroomUtilities"));
 
 const GalleryWorld = lazy(() => import("./GalleryWorld").then((module) => ({ default: module.GalleryWorld })));
 
@@ -41,7 +42,7 @@ type AttendanceStudent = Omit<Student, "id"> & {
   arrivalSource: "browser" | "check-in" | "submission" | null;
   inClassSubmissionAt: string | null;
 };
-type View = "home" | "classes" | "summary" | "teachers" | "lessons" | "quizzes" | "worksheets";
+type View = "home" | "classes" | "summary" | "teachers" | "lessons" | "quizzes" | "worksheets" | "tools";
 type ClassTab = "attendance" | "students" | "groups" | "assignments" | "gradebook" | "missing-work" | "summary" | "world" | "live" | "learning" | "random";
 const statuses: Status[] = ["present", "absent", "late", "excused"];
 const labels: Record<Status, string> = { present: "มาเรียน", absent: "ขาด", late: "สาย", excused: "ลา" };
@@ -160,7 +161,7 @@ function App() {
   if (!user) return <Login onLogin={setUser} />;
   if (user.role === "student") return <StudentPortal user={user} logout={() => void logout()} openWorld={openWorld} />;
   const regularRooms = rooms.filter((room) => !room.isTest);
-  const pageNames: Record<View, string> = { home: "ภาพรวม", classes: "ห้องเรียน", lessons: "บทเรียน", quizzes: "แบบทดสอบ", worksheets: "ใบงานกิจกรรม", summary: "สรุปการเข้าเรียน", teachers: "จัดการบัญชีครู" };
+  const pageNames: Record<View, string> = { home: "ภาพรวม", classes: "ห้องเรียน", lessons: "บทเรียน", quizzes: "แบบทดสอบ", worksheets: "ใบงานกิจกรรม", tools: "เครื่องมือครู", summary: "สรุปการเข้าเรียน", teachers: "จัดการบัญชีครู" };
   return <div className="app-shell"><aside className="sidebar"><div className="brand"><div className="brand-mark"><StudioIcon name="mark"/></div><div><strong>ห้องเรียน</strong><span>พื้นที่ของคุณครู</span></div></div><p className="side-caption">เมนู</p>
     <nav className="side-nav" aria-label="เมนูหลัก">
       {(Object.keys(pageNames) as View[]).filter((item) => item !== "teachers" || user.role === "owner").map((item) =>
@@ -177,6 +178,7 @@ function App() {
     </> : selected ? <ClassDetail key={selected.id} room={selected} user={user} refresh={refresh} back={() => setSelected(null)} onOpenWorld={requestGalleryFullscreen} logout={() => void logout()} onError={setError}
       tab={classTab} setTab={setClassTab} openLearning={setLearningEditor} openLive={(id) => navigate(liveActivityPath(id))} /> : view === "home" ? <Dashboard user={user} rooms={regularRooms} stats={stats} create={createRoom} open={openClass} browse={() => setView("classes")} busy={busy} /> : null}
     {!selected && view === "classes" && <ClassList rooms={rooms} allowTest={user.role === "owner"} create={createRoom} open={openClass} busy={busy} onError={setError} />}{!selected && view === "summary" && <SummaryPage rooms={regularRooms} />}{!selected && view === "teachers" && user.role === "owner" && <TeacherAdmin onError={setError} />}{!selected && view === "lessons" && <LessonLibrary teacherId={user.id} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "quizzes" && <QuizLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "worksheets" && <WorksheetLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}
+    {!selected && view === "tools" && <Suspense fallback={<p className="inline-loading" role="status">กำลังเปิดเครื่องมือครู…</p>}><ClassroomUtilities /></Suspense>}
   </div></main></div>;
 }
 

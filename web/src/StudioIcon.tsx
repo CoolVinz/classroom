@@ -4,6 +4,7 @@ const paths = {
   lessons: "M12 6Q8 3 2 4v14q6-1 10 2 4-3 10-2V4q-6-1-10 2zm0 0v14",
   quizzes: "M5 3h14v18H5z M8 11l3 3 5-6",
   worksheets: "M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8m-8 4h6",
+  tools: "M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15v3h3v3h3v-6z",
   summary: "M3 3v17h18 M7 16v-4m5 4V7m5 9V9",
   teachers: "M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M3 21v-2a8 6 0 0 1 16 0v2",
   discussion: "M3 4h18v12H10l-5 4v-4H3z M7 8h10m-10 4h6",
