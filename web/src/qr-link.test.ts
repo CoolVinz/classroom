@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { qrLinkMaxBytes, validateQrLink } from "./qr-link";
+import { qrLinkMaxBytes, validateQrLink } from "../../src/qr-link";
 
 test("accepts web links and preserves repeated query parameters and fragments", () => {
   const destination = "https://example.test/lesson?tag=one&tag=two&note=A%2BB#step-2";

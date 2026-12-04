@@ -55,6 +55,7 @@ describe("student submission API", () => {
     const { aiImportRoutes } = await import("./routes/ai-imports");
     const { worksheetRoutes, studentWorksheetRoutes } = await import("./routes/worksheets");
     const { galleryRoutes } = await import("./routes/gallery");
+    const { teacherToolRoutes } = await import("./routes/teacher-tools");
     const [{ authRoutes }, { studentAuthRoutes }, { classroomRoutes }, { courseworkRoutes }, { studentCourseworkRoutes }, { attendanceScheduleRoutes }, { studentAttendanceRoutes }, { lessonPageApiRoutes }, { quizRoutes, studentQuizRoutes }, { gradebookRoutes }, { groupSetRoutes }, { handleAppError }] = await Promise.all([
       import("./routes/auth"), import("./routes/student-auth"), import("./routes/classrooms"),
       import("./routes/coursework"), import("./routes/student-coursework"), import("./routes/attendance-schedule"), import("./routes/student-attendance"),
@@ -64,7 +65,7 @@ describe("student submission API", () => {
       import("./routes/group-sets"), import("./error-handler"),
     ]);
     const { ensureUploadRoot, cleanupUnusedLessonImages } = await import("./file-storage");
-    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes);
+    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes);
     const teacherId = randomUUID(); const accountId = randomUUID();
     const roomA = randomUUID(); const roomB = randomUUID(); const emptyRoom = randomUUID();
     const studentA = randomUUID(); const studentB = randomUUID(); const studentC = randomUUID(); const studentD = randomUUID();
@@ -1955,6 +1956,28 @@ describe("student submission API", () => {
       });
       await sql`UPDATE classroom.classrooms SET archived_at = NOW() WHERE id = ${emptyRoom}`;
       expect((await learningRequest(missingPath)).status).toBe(404);
+
+      const qrPath = "/teacher-tools/qr-codes";
+      const qr = { title: "Lab materials", destination: "https://example.test/lab?mode=1#setup" };
+      const createdQr = await learningRequest(qrPath, "POST", teacherHeaders, qr);
+      expect(createdQr.status).toBe(200);
+      const savedQr = await createdQr.json() as { id: string; revision: number };
+      expect(await (await learningRequest(qrPath)).json()).toContainEqual(expect.objectContaining(qr));
+      expect(await (await learningRequest(qrPath, "GET", otherTeacherHeaders)).json()).toEqual([]);
+      expect((await learningRequest(qrPath, "GET", studentHeaders)).status).toBe(401);
+      const qrPatch = { ...qr, destination: "https://example.test/next", revision: savedQr.revision };
+      expect((await learningRequest(qrPath + "/" + savedQr.id, "PUT", otherTeacherHeaders, qrPatch)).status).toBe(409);
+      expect((await learningRequest(qrPath, "POST", teacherHeaders, { ...qr, destination: "javascript:alert(1)" })).status).toBe(422);
+      expect((await learningRequest(qrPath + "/" + savedQr.id, "PUT", teacherHeaders, qrPatch)).status).toBe(200);
+      expect((await learningRequest(qrPath + "/" + savedQr.id, "DELETE", teacherHeaders, { revision: 1 })).status).toBe(409);
+      expect((await learningRequest(qrPath + "/" + savedQr.id, "DELETE", teacherHeaders, { revision: 2 })).status).toBe(200);
+      const boardPath = `/classrooms/${roomA}/tools/board`;
+      const board = { title: "Week 1", agenda: "Setup", instructions: "Bring your kit", prompt: "What did you notice?", revision: 0 };
+      expect((await learningRequest(boardPath, "PUT", otherTeacherHeaders, board)).status).toBe(404);
+      expect(await (await learningRequest(boardPath, "PUT", teacherHeaders, board)).json()).toEqual({ ...board, revision: 1 });
+      expect((await learningRequest(boardPath, "PUT", teacherHeaders, board)).status).toBe(409);
+      expect((await learningRequest(boardPath, "GET", studentHeaders)).status).toBe(401);
+      expect(await (await learningRequest(boardPath)).json()).toEqual({ ...board, revision: 1 });
     } finally {
       if (workingTriggerInstalled) {
         await sql.unsafe(`DROP TRIGGER IF EXISTS ${workingTriggerName} ON classroom.files`).simple().catch(() => {});

@@ -178,7 +178,7 @@ function App() {
     </> : selected ? <ClassDetail key={selected.id} room={selected} user={user} refresh={refresh} back={() => setSelected(null)} onOpenWorld={requestGalleryFullscreen} logout={() => void logout()} onError={setError}
       tab={classTab} setTab={setClassTab} openLearning={setLearningEditor} openLive={(id) => navigate(liveActivityPath(id))} /> : view === "home" ? <Dashboard user={user} rooms={regularRooms} stats={stats} create={createRoom} open={openClass} browse={() => setView("classes")} busy={busy} /> : null}
     {!selected && view === "classes" && <ClassList rooms={rooms} allowTest={user.role === "owner"} create={createRoom} open={openClass} busy={busy} onError={setError} />}{!selected && view === "summary" && <SummaryPage rooms={regularRooms} />}{!selected && view === "teachers" && user.role === "owner" && <TeacherAdmin onError={setError} />}{!selected && view === "lessons" && <LessonLibrary teacherId={user.id} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "quizzes" && <QuizLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}{!selected && view === "worksheets" && <WorksheetLibrary classrooms={rooms} onError={setError} onDirtyChange={setLessonDirty} />}
-    {!selected && view === "tools" && <Suspense fallback={<p className="inline-loading" role="status">กำลังเปิดเครื่องมือครู…</p>}><ClassroomUtilities /></Suspense>}
+    {!selected && view === "tools" && <Suspense fallback={<p className="inline-loading" role="status">กำลังเปิดเครื่องมือครู…</p>}><ClassroomUtilities rooms={rooms} teacherId={user.id} /></Suspense>}
   </div></main></div>;
 }
 

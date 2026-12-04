@@ -11,7 +11,7 @@ Let an authenticated teacher create and manage their own classrooms and student 
 ## Workflows
 
 - Create a named classroom, rename it, or archive it. Use **แสดง QR เข้าห้องเรียน** in the classroom header to project or copy its entry link. The link opens the classroom entry page and selects the classroom once an active roster membership is confirmed.
-- Use **เครื่องมือครู → สร้าง QR จากลิงก์** to project or download a PNG for any HTTP or HTTPS link up to 1,000 encoded bytes. The teacher sidebar tool generates the QR in the browser and keeps the destination only while the tool is open.
+- Use **เครื่องมือครู → รหัส QR** to project or download a PNG for any HTTP or HTTPS link up to 1,000 encoded bytes. The teacher sidebar tool generates the QR in the browser. **บันทึก QR** adds the destination to the teacher's private history.
 - In **รายชื่อนักเรียน → คำขอเข้าห้องเรียน**, open applications to let students send their names and numeric school IDs from the same link or QR before signing in. A teacher can pause intake and still review pending requests. Students use school Google sign-in after approval.
 - Choose **รหัสนักเรียนและรหัสผ่าน** for a new regular classroom, or switch an existing room with no linked students, past student uploads, or pending Google applications. Password rooms start paused. Students choose their password on the form and the teacher verifies their identity before approving. The teacher can issue reset links from the roster.
 - Approval retains an existing roster row, including any school email already saved. A new row uses the submitted name and the school email derived from the ID. Approval fills a blank school email and preserves leading zeros. Conflicts require a roster correction. If the row is archived, restore it before approval. Rejected students can send a new request.
@@ -45,7 +45,7 @@ Let an authenticated teacher create and manage their own classrooms and student 
 
 ```text
 UI: web/src/App.tsx (ClassList, ClassDetail tabs, Roster); web/src/ClassroomGroups.tsx (teacher group sets); web/src/StudentGroups.tsx (student self-management)
-Teacher link-to-QR tool: web/src/ClassroomUtilities.tsx, web/src/qr-link.ts
+Teacher tools: MOD-011, web/src/ClassroomUtilities.tsx
 API and ownership: src/routes/classrooms.ts (roster); src/routes/group-sets.ts (teacher/student groups and transactional capacity)
 Self-registration: web/src/ClassroomRegistration.tsx, src/routes/classroom-registration.ts, src/db/migrations/042_classroom_registration.sql
 Classroom random picker and draw rules: web/src/RandomPicker.tsx, src/random-picker.ts

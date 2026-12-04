@@ -26,6 +26,7 @@ import { galleryRoutes } from "./routes/gallery";
 import { liveActivityRoutes } from "./routes/live-activities";
 import { gradebookRoutes } from "./routes/gradebook";
 import { groupSetRoutes } from "./routes/group-sets";
+import { teacherToolRoutes } from "./routes/teacher-tools";
 
 const port = Number(process.env.PORT ?? 3000);
 const appUrl = process.env.APP_URL ?? "http://localhost:3000";
@@ -65,6 +66,7 @@ const app = new Elysia({ serve: { maxRequestBodySize: maxUploadBytes() + 1024 * 
   .use(liveActivityRoutes)
   .use(gradebookRoutes)
   .use(groupSetRoutes)
+  .use(teacherToolRoutes)
   .use(lessonPageApiRoutes)
   .use(teacherRoutes)
   .get("/student/password-setup", ({ set }) => {
