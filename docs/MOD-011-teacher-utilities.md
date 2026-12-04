@@ -12,6 +12,7 @@ Open **เครื่องมือครู** in the teacher sidebar. Classro
 - Assignments can include up to 12 one-line items under **รายการตรวจก่อนส่ง**. Students can check the reminders in their assignment view and submit with unchecked items.
 - **ผังที่นั่ง** assigns the current roster to a numbered grid. Selecting a student already at another seat swaps the two occupants. Archiving a student frees their seat.
 - **ยืมคืนอุปกรณ์** uses the teacher's shared inventory across classrooms. An asset has at most one open loan. Returns stay available for archived classrooms or borrowers. Removing a student removes their identity from loan history.
+- Equipment can have maintenance incidents. An item with an open repair cannot be checked out; teachers can close the incident with a repair note. Existing loan records remain separate from maintenance.
 - **หมุนฐานปฏิบัติการ** snapshots nonempty groups from the chosen group set and rotates them through the teacher's named stations. Excess groups wait in turn. The timer displays expiry and the teacher advances each round.
 - **นับการมีส่วนร่วม** keeps private daily counts for answered, presented, and helped. It defaults to the current date in Asia/Bangkok. Archived students' existing counts remain visible on dates with recorded participation.
 
@@ -20,3 +21,5 @@ Open **เครื่องมือครู** in the teacher sidebar. Classro
 Migration `045_teacher_classroom_support.sql` and `src/routes/classroom-support.ts` cover help requests and feedback. The assignment checklist extends the existing assignment endpoints.
 
 Migration `046_teacher_roster_tools.sql` and `src/routes/roster-tools.ts` cover seating, equipment, rotations, and participation.
+
+Migration `049_maintenance_project_journals.sql` adds equipment maintenance history and blocks new checkout while an item has an open repair.

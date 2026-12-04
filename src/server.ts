@@ -11,6 +11,9 @@ import { HttpError } from "./http-error";
 import { handleAppError } from "./error-handler";
 import { cleanupUnusedLessonImages, ensureUploadRoot, maxUploadBytes } from "./file-storage";
 import { courseworkRoutes } from "./routes/coursework";
+import { assignmentToolRoutes } from "./routes/assignment-tools";
+import { catchUpCardRoutes } from "./routes/catch-up-cards";
+import { journalRoutes } from "./routes/journals";
 import { studentPasswordRoutes } from "./routes/student-password";
 import { studentAuthRoutes } from "./routes/student-auth";
 import { testStudentRoutes } from "./routes/test-students";
@@ -57,6 +60,9 @@ const app = new Elysia({ serve: { maxRequestBodySize: maxUploadBytes() + 1024 * 
   .use(classroomRegistrationRoutes)
   .use(attendanceScheduleRoutes)
   .use(courseworkRoutes)
+  .use(assignmentToolRoutes)
+  .use(catchUpCardRoutes)
+  .use(journalRoutes)
   .use(studentCourseworkRoutes)
   .use(studentAttendanceRoutes)
   .use(quizRoutes)

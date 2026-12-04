@@ -12,6 +12,10 @@ Students see active assignments and attached worksheets for their classrooms, pl
 
 Each assignment has an editable maximum score (default 100). Scores allow zero and two decimal places; the maximum cannot be lowered below any saved score. Editing a draft does not change the previously published result. Saving records the file UUIDs reviewed; later uploads remain unreviewed until the teacher saves again.
 
+Teachers may set an optional due date. It is a classroom-local calendar date in Asia/Bangkok; work submitted after the end of that date is accepted and labeled late. **Duplicate assignment** copies its instructions, score limit, rubric, due date, lab/checklist settings, and teacher worksheet files into a new assignment; it does not copy student work or assessments.
+
+An optional rubric contains 1–20 named criteria whose positive point values must sum to the assignment maximum. The teacher assigns a score per criterion; the server computes the total. Criteria lock after assessment starts. Individually published criterion scores are visible to that student; the bulk-publish workflow includes the same breakdown. Existing assessment privacy and review rules still apply.
+
 In **ตรวจงานและให้คะแนน**, **เผยแพร่คะแนนทั้งหมด** previews and releases currently hidden, saved marks across all pages of the active assignment. It skips archived students, students without a saved score, students whose draft has unreviewed work, and students with an existing published mark. Publish revisions to visible marks individually. Students see only their own published result. If eligible students, draft revisions, or the maximum change after preview, confirm a fresh preview.
 
 Only the published score and its published maximum snapshot are included in the class gradebook (MOD-008); private drafts stay in the assignment review screen.
@@ -46,6 +50,7 @@ Assignments can also use **Teachable Machine · จำแนกรูปภา�
 - Photos and camera frames are processed on-device in a lazy-loaded TensorFlow.js worker. Camera access starts on request and stops on hide or exit. Teachable Machine submissions count as assignment work and use the shared storage quota. Models are identified by their own media type and appear as ML files in review.
 - Training uses a fixed MobileNetV2 feature extractor and fits a classifier locally. The browser saves downsized examples and the latest successful model in IndexedDB per student and assignment. Clearing that draft leaves submitted work available to the teacher. Edits require training again before submission. Training stops when the tab hides, the lab closes, or 90 seconds elapse. Submission sends a complete model and class labels without the example photos.
 - Student uploads use the same private storage and UUIDs as teacher files. MOD-007 reuses eligible STL/OBJ model/submission records and saved thumbnails for the classroom gallery through its own membership-checked endpoints.
+- Each student can keep a private reflection journal per assignment with text and up to five screenshot images per entry. Only the author and the classroom teacher reviewing that student can read it. Journal images use the shared file quota and persistent upload volume; journal entries are not submissions and do not affect assessment or missing-work status (MOD-012).
 - For gallery entry, a `model` or `submission` file on the newest active assignment counts when the linked student uploaded it. Teacher uploads and Blender working files are excluded. The entry gate reevaluates when a submission is removed or assignment activity changes.
 
 ## Dependencies and consumers
@@ -57,19 +62,21 @@ Assignments can also use **Teachable Machine · จำแนกรูปภา�
 **Code Map:**
 
 ```text
-UI and assignment limits: web/src/ClassroomWork.tsx
+UI, assignment limits, due dates, copy, and rubric editor: web/src/ClassroomWork.tsx
 Missing work report: web/src/MissingWorkReport.tsx, GET /api/classrooms/:classroomId/missing-work in src/routes/coursework.ts
 Teachable Machine assignment training, preview, and inference: web/src/TeachableAssignmentLab.tsx, web/src/TeachableImageLab.tsx, web/src/teachable-image.worker.ts, src/teachable-archive.ts
 Wio workspace and interpreter: web/src/WioLab.tsx, web/src/wio-board.ts, web/src/wio-sketch.ts, src/wio-labs.ts
 Wio preset migration and tests: src/db/migrations/029_wio_terminal_labs.sql, web/src/wio-board.test.ts
-Assessment list and draft/publish controls: web/src/AssignmentAssessment.tsx
+Assessment list, rubric scores, draft/publish controls, and late badge: web/src/AssignmentAssessment.tsx
 Thumbnails and job queue: web/src/FileThumbnail.tsx, web/src/thumbnail-jobs.ts
 Shared model loading/rendering and OBJ material colors: web/src/model-view.ts, web/src/model-preview.worker.ts, web/src/parse-obj-model.ts, web/src/obj-materials.ts
 Interactive model preview: web/src/ModelPreview.tsx
-Teacher assignments, files, and assessments: src/routes/coursework.ts
-Student submissions and published results: src/routes/student-coursework.ts, web/src/StudentPortal.tsx
+Teacher assignments, files, assessments, due dates, and rubric validation: src/routes/coursework.ts
+Assignment duplication: src/routes/assignment-tools.ts
+Student submissions, late labels, and published results: src/routes/student-coursework.ts, web/src/StudentPortal.tsx
+Student and teacher journals: src/routes/journals.ts, web/src/AssignmentJournal.tsx
 Upload, MTL companion, quota and thumbnail validation/storage: src/file-storage.ts
-Database: src/db/migrations/002_assignments_files.sql, src/db/migrations/003_student_submissions.sql, src/db/migrations/007_thumbnails_assessments.sql, src/db/migrations/008_thumbnail_media_type.sql
+Database: src/db/migrations/002_assignments_files.sql, src/db/migrations/003_student_submissions.sql, src/db/migrations/007_thumbnails_assessments.sql, src/db/migrations/008_thumbnail_media_type.sql, src/db/migrations/047_assignment_deadlines.sql, src/db/migrations/048_rubrics_catch_up_cards.sql, src/db/migrations/049_maintenance_project_journals.sql
 Working file kind and per-assignment/student uniqueness: src/db/migrations/009_working_blend_files.sql
 OBJ material companion metadata: src/db/migrations/016_obj_material_files.sql
 Migration runner: src/db/bootstrap.ts

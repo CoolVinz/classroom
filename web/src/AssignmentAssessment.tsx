@@ -5,6 +5,7 @@ import { wioSketchMediaType, type WioLabId } from "../../src/wio-labs";
 import { api } from "./api";
 import { FileThumbnail } from "./FileThumbnail";
 import { SketchEditor } from "./SketchEditor";
+import { TeacherAssignmentJournal } from "./AssignmentJournal";
 
 const WioLab = lazy(() => import("./WioLab"));
 const submissionDate = new Intl.DateTimeFormat("th-TH", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Bangkok" });
@@ -17,13 +18,14 @@ type WorkFile = {
 type AssessedWorkFile = Omit<WorkFile, "kind"> & { kind: "model" | "submission" };
 type AssessmentStudent = {
   studentId: string; studentName: string; studentCode: string | null; studentNumber: number | null; archived: boolean;
-  submissionCount: number; latestFile: AssessedWorkFile | null;
-  draftScore: number | string | null; draftFeedback: string; draftRevision: number; draftUpdatedAt: string | null;
+  submissionCount: number; latestFile: AssessedWorkFile | null; firstSubmissionLate: boolean;
+  draftScore: number | string | null; draftFeedback: string; draftCriterionScores: number[]; draftRevision: number; draftUpdatedAt: string | null;
   draftHasNewWork: boolean; publishedScore: number | string | null; publishedMaxScore: number | string | null;
-  publishedFeedback: string | null; publishedRevision: number | null; publishedAt: string | null; publishedHasNewWork: boolean;
+  publishedFeedback: string | null; publishedCriterionScores: number[] | null; publishedRevision: number | null; publishedAt: string | null; publishedHasNewWork: boolean;
 };
+type Criterion = { name: string; maxPoints: number };
 type Props = {
-  classroomId: string; assignmentId: string; lab: WioLabId | null; maxScore: number | string; archived: boolean;
+  classroomId: string; assignmentId: string; lab: WioLabId | null; maxScore: number | string; rubric: Criterion[] | null; archived: boolean;
   onPreview: (file: AssessedWorkFile) => void; onFilesChanged: () => void; refresh: number;
 };
 type PublishPreview = {
@@ -31,7 +33,7 @@ type PublishPreview = {
   counts: { ready: number; alreadyPublished: number; noScore: number; newWork: number };
 };
 
-export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore, archived, onPreview, onFilesChanged, refresh }: Props) {
+export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore, rubric, archived, onPreview, onFilesChanged, refresh }: Props) {
   const bulkPanelId = useId();
   const assessmentsPath = `/classrooms/${classroomId}/assignments/${assignmentId}/assessments`;
   const [page, setPage] = useState(1);
@@ -47,6 +49,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   const [deleting, setDeleting] = useState(false);
   const [deletionNotice, setDeletionNotice] = useState<{ text: string; warning: boolean } | null>(null);
   const [score, setScore] = useState("");
+  const [criterionScores, setCriterionScores] = useState<number[]>([]);
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -90,6 +93,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   useEffect(() => {
     if (!selected) return;
     setScore(selected.draftScore === null ? (selected.publishedScore === null ? "" : String(selected.publishedScore)) : String(selected.draftScore));
+    setCriterionScores(selected.draftUpdatedAt ? selected.draftCriterionScores : selected.publishedCriterionScores ?? rubric?.map(() => 0) ?? []);
     setFeedback(selected.draftUpdatedAt ? selected.draftFeedback : selected.publishedFeedback ?? "");
   }, [selected?.studentId, selected?.draftRevision, selected?.publishedAt]);
 
@@ -142,7 +146,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
     setBusy(true); setError("");
     try {
       await api(`/classrooms/${classroomId}/assignments/${assignmentId}/students/${selected.studentId}/assessment`, {
-        method: "PUT", body: JSON.stringify({ score: Number(score), feedback, revision: selected.draftRevision, reviewedFileIds: files.filter((file) => file.kind === "model" || file.kind === "submission").map((file) => file.id) }),
+        method: "PUT", body: JSON.stringify({ score: Number(score), criterionScores: rubric ? criterionScores : undefined, feedback, revision: selected.draftRevision, reviewedFileIds: files.filter((file) => file.kind === "model" || file.kind === "submission").map((file) => file.id) }),
       });
       setReload((value) => value + 1); onFilesChanged();
     } catch (reason) { setError(reason instanceof Error ? reason.message : "บันทึกคะแนนไม่สำเร็จ"); }
@@ -252,7 +256,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
         <div className="assessment-summary">
           <button className="assessment-toggle" type="button" aria-expanded={isExpanded} disabled={deleting || bulkBusy !== null} onClick={() => expand(isExpanded ? "" : student.studentId)}><span className="assessment-number">{student.studentNumber ?? "—"}</span><span className="assessment-name"><strong>{student.studentName}</strong><small>{student.studentCode ?? ""}{student.archived ? " · เก็บรายชื่อแล้ว" : ""}</small></span><span aria-hidden="true">{isExpanded ? "⌃" : "⌄"}</span></button>
           {student.latestFile && <FileThumbnail file={student.latestFile} onPreview={() => onPreview(student.latestFile!)}/>}
-          <span className="assessment-work-count">{student.submissionCount} ไฟล์</span>
+          <span className="assessment-work-count">{student.submissionCount} ไฟล์{student.firstSubmissionLate ? " · ส่งงานแรกช้า" : ""}</span>
           <span className="assessment-score">{student.publishedScore === null ? "—" : `${Number(student.publishedScore)} / ${Number(student.publishedMaxScore)}`}</span>
           <span className={"assessment-state " + (student.draftHasNewWork || student.publishedHasNewWork ? "needs-review" : "")}>{status}</span>
         </div>
@@ -300,12 +304,15 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
             </article>;
           })}</div> : !filesLoading && <p className="muted">ยังไม่มีไฟล์ที่ส่งเพื่อตรวจและให้คะแนน</p>}
           <form className="assessment-form" onSubmit={(event) => void saveDraft(event)}>
-            <label>คะแนน<input type="number" min="0" max={max} step="0.01" value={score} onChange={(event) => setScore(event.target.value)} readOnly={bulkBusy === "publish"} required/><small>จาก {max} คะแนน</small></label>
+            {rubric?.length ? <fieldset className="assessment-rubric"><legend>คะแนนตามเกณฑ์</legend>{rubric.map((criterion, index) => <label key={criterion.name}>{criterion.name} · เต็ม {criterion.maxPoints}<input type="number" min="0" max={criterion.maxPoints} step="0.01" value={criterionScores[index] ?? 0} onChange={(event) => {
+              const next = [...criterionScores]; next[index] = Number(event.target.value); setCriterionScores(next); setScore(String(next.reduce((sum, value) => sum + value, 0)));
+            }} readOnly={bulkBusy === "publish"} required/></label>)}<p>รวม {score || 0} / {max}</p></fieldset> : <label>คะแนน<input type="number" min="0" max={max} step="0.01" value={score} onChange={(event) => setScore(event.target.value)} readOnly={bulkBusy === "publish"} required/><small>จาก {max} คะแนน</small></label>}
             <label>ความคิดเห็น<textarea maxLength={5000} rows={3} value={feedback} onChange={(event) => setFeedback(event.target.value)} readOnly={bulkBusy === "publish"}/></label>
             <FeedbackInsert key={student.studentId} value={feedback} onChange={setFeedback} disabled={assessmentBusy} />
             <div className="assessment-actions"><button className="button button-primary" disabled={assessmentBusy || filesLoading || !validScore}>{busy ? "กำลังบันทึก…" : "บันทึกฉบับร่าง"}</button><button className="button button-quiet" type="button" disabled={assessmentBusy || filesLoading || !student.draftUpdatedAt || student.draftHasNewWork || score === ""} onClick={() => void publish(student)}>เผยแพร่คะแนน</button>{student.publishedAt && <button className="text-button" type="button" disabled={assessmentBusy} onClick={() => void unpublish(student)}>ซ่อนคะแนน</button>}</div>
           </form>
-          {student.publishedScore !== null && <p className="assessment-published">คะแนนที่นักเรียนเห็น: {Number(student.publishedScore)} / {Number(student.publishedMaxScore)}{student.publishedFeedback ? " · " + student.publishedFeedback : ""}</p>}
+          {student.publishedScore !== null && <div className="assessment-published"><p>คะแนนที่นักเรียนเห็น: {Number(student.publishedScore)} / {Number(student.publishedMaxScore)}{student.publishedFeedback ? " · " + student.publishedFeedback : ""}</p>{rubric?.map((criterion, index) => <small key={criterion.name}>{criterion.name}: {Number(student.publishedCriterionScores?.[index] ?? 0)} / {criterion.maxPoints} · </small>)}</div>}
+          <TeacherAssignmentJournal classroomId={classroomId} assignmentId={assignmentId} studentId={student.studentId}/>
         </div>}
       </article>;
     })}</div> : <p className="muted">ไม่พบนักเรียนในห้องเรียนนี้</p>}

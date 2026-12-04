@@ -4,6 +4,7 @@ import { CountdownTool, ProjectorBoard } from "./ProjectionTools";
 import { ChecklistTool, FeedbackBank, HelpQueue } from "./SupportTools";
 import { SeatingPlan, LabRotation, ParticipationTally } from "./RosterTools";
 import { EquipmentTool } from "./EquipmentTool";
+import { CatchUpCards } from "./CatchUpCards";
 import "./classroom-utilities.css";
 
 const tools = [
@@ -17,6 +18,7 @@ const tools = [
   { id: "equipment", label: "ยืมคืนอุปกรณ์", classroom: true },
   { id: "rotation", label: "หมุนฐานปฏิบัติการ", classroom: true },
   { id: "participation", label: "นับการมีส่วนร่วม", classroom: true },
+  { id: "catchup", label: "บัตรติดตามงาน", classroom: true },
 ] as const;
 export type UtilityRoom = { id: string; name: string };
 
@@ -47,5 +49,6 @@ export default function ClassroomUtilities({ rooms, teacherId }: { rooms: Utilit
     {tool === "equipment" && <EquipmentTool key={room?.id ?? "no-classroom"} room={room} />}
     {tool === "rotation" && room && <LabRotation key={room.id} room={room} />}
     {tool === "participation" && room && <ParticipationTally key={room.id} room={room} />}
+    {tool === "catchup" && room && <CatchUpCards key={room.id} room={room} />}
   </div>;
 }

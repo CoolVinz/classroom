@@ -14,6 +14,8 @@ Teachers can create a manual score item with a name and maximum, edit scores for
 
 Teachers choose which visible items contribute to each student's total. The gradebook adds earned points over the maximum points for recorded selected items only. Published assignment maximum snapshots are used, so changes to a later assignment maximum do not alter previously published grades. A student with no recorded marks has no total. Excel export uses the current roster/item filters, selected items, individual score denominators, and totals.
 
+Rubric criterion points are included in the published assignment total; the gradebook continues to treat the assignment as one score item. The student’s criterion breakdown is shown in the assignment view, not as extra gradebook columns.
+
 ## Dependencies and consumers
 
 **dependencies:** MOD-002, MOD-004, MOD-006, MOD-009, DAT-001

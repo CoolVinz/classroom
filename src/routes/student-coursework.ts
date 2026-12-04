@@ -54,12 +54,19 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       SELECT a.id AS "assignmentId", a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
         gs.id AS "groupSetId", g.name AS "groupName",
         c.id AS "classroomId", c.name AS "classroomName",
-        a.created_at AS "createdAt", q.published_score AS "publishedScore",
+        a.created_at AS "createdAt", a.due_on::text AS "dueOn", q.published_score AS "publishedScore",
         q.published_max_score AS "publishedMaxScore", q.published_feedback AS "publishedFeedback",
         q.published_at AS "publishedAt",
+        CASE WHEN q.published_score IS NULL THEN NULL ELSE a.rubric END AS "publishedRubric",
+        q.published_criterion_scores AS "publishedCriterionScores",
         (SELECT COUNT(*)::int FROM classroom.files f WHERE f.assignment_id = a.id
           AND f.student_id = s.id AND f.submitted_by_account_id = ${actor.id}
           AND f.kind IN ('model', 'submission')) AS "submissionCount",
+        (SELECT MIN(f.created_at) FROM classroom.files f WHERE f.assignment_id = a.id
+          AND f.student_id = s.id AND f.kind IN ('model', 'submission')) AS "firstSubmissionAt",
+        (a.due_on IS NOT NULL AND EXISTS (SELECT 1 FROM classroom.files f WHERE f.assignment_id = a.id
+          AND f.student_id = s.id AND f.kind IN ('model', 'submission')
+          GROUP BY f.assignment_id HAVING (MIN(f.created_at) AT TIME ZONE 'Asia/Bangkok')::date > a.due_on)) AS "firstSubmissionLate",
         EXISTS (SELECT 1 FROM classroom.files newer
           WHERE newer.assignment_id = a.id AND newer.student_id = s.id
             AND newer.kind IN ('model', 'submission')
@@ -84,10 +91,12 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         f.kind, f.original_name AS "originalName", f.media_type AS "mediaType", f.material_storage_name IS NOT NULL AS "materialAvailable",
         f.size_bytes AS "sizeBytes", f.created_at AS "createdAt",
         (f.kind IN ('model', 'submission') AND f.submitted_by_account_id = ${actor.id}) AS "studentSubmission",
-        f.thumbnail_size_bytes IS NOT NULL AS "thumbnailAvailable"
+        f.thumbnail_size_bytes IS NOT NULL AS "thumbnailAvailable",
+        (a.due_on IS NOT NULL AND (f.created_at AT TIME ZONE 'Asia/Bangkok')::date > a.due_on) AS late
       FROM classroom.files f
+      JOIN classroom.assignments a ON a.id = f.assignment_id
       WHERE f.classroom_id = ${params.classroomId} AND f.assignment_id = ${params.assignmentId}
-        AND (f.kind = 'worksheet' OR f.student_id = ${studentId})
+        AND f.kind <> 'journal' AND (f.kind = 'worksheet' OR f.student_id = ${studentId})
       ORDER BY f.created_at DESC
     `;
   })

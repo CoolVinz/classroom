@@ -18,6 +18,8 @@ A Thai-language classroom management app for teachers. Teachers manage their own
 - Reusable teacher lesson pages with a block builder or full-page HTML/CSS/JavaScript editor, uploaded pictures, YouTube videos, private drafts, classroom assignment, and stable share links.
 - Reusable quiz drafts with multiple-choice and true/false questions, images, fixed classroom rounds, student attempts, automatic scores, and teacher-released solutions. Published lessons may include quiz buttons.
 - Classroom worksheet activities with autosaved typed and selected answers, automatic grading on submission, and optional lesson embedding.
+- Assignment due dates with late-work labels, reusable assignment copying, optional criterion rubrics, and private student reflection journals.
+- Teacher-directed catch-up cards that link selected assignments or lessons to selected students.
 - A teacher-only class gradebook combining published assignment results, completed quiz scores, submitted worksheet scores, and teacher-created score columns, with selectable totals and Excel export.
 
 Parent accounts, public announcements, and quiz-grade export automation remain unimplemented.
@@ -35,6 +37,7 @@ Parent accounts, public announcements, and quiz-grade export automation remain u
 9. A teacher builds and publishes a lesson page, then shares its link. Students can read without an account; signed-in students continue scheduled attendance tracking on the page.
 10. A teacher builds and publishes a quiz, creates a classroom round, opens it for students, then closes the round and optionally releases solutions. A student signs in with Google, resumes saved answers if needed, and sees the total score after submission.
 11. A teacher reviews all class scores in the gradebook, adds manual score columns, selects which items count toward totals, and downloads the visible class results as Excel.
+12. A teacher sets assignment due dates and rubrics, duplicates reusable instructions/materials, reviews late submissions, and publishes student results. Students can keep private assignment reflections; teachers can send catch-up cards to selected students.
 
 ## Major boundaries
 
@@ -45,6 +48,8 @@ Parent accounts, public announcements, and quiz-grade export automation remain u
 - **Lesson pages:** [MOD-005](MOD-005-lessons.md)
 - **Quizzes:** [MOD-006](MOD-006-quizzes.md)
 - **Class gradebook:** [MOD-008](MOD-008-gradebook.md)
+- **Catch-up cards and assignment journals:** [MOD-012](MOD-012-catch-up-journals.md)
+- **Teacher equipment and classroom tools:** [MOD-011](MOD-011-teacher-utilities.md)
 - **Persistence and ownership:** [DAT-001](DAT-001-data-model.md)
 - **Runtime and deployment:** [TEC-001](TEC-001-architecture.md), [OPS-001](OPS-001-deployment.md)
 

@@ -66,7 +66,7 @@ Important resolved dependencies include Elysia 1.4.30, Google Auth Library 11.3.
 
 ```text
 src/server.ts                 Elysia application, health routes, static files
-src/routes/                   Teacher/student authentication, classroom, attendance, teacher, assignment/file APIs
+src/routes/                   Teacher/student authentication, classroom, attendance, assignment, file, journal, catch-up, and teacher-tool APIs
 src/routes/lesson-pages.ts    Teacher-owned block/custom-code lesson drafts and published APIs
 src/routes/quizzes.ts         Quiz drafts, classroom snapshots, student attempts, scoring, and quiz images
 src/routes/gallery.ts         Classroom gallery manifests, tickets, likes, moderation, and restricted model reads
@@ -76,8 +76,10 @@ src/auth/session.ts           Session cookies, lookup, and access checks
 src/db/                       PostgreSQL client, startup migration, owner setup
 src/db/migrations/            Ordered tracked PostgreSQL schema migrations
 src/file-storage.ts           Upload validation, size limits, and persistent volume
-web/src/ClassroomWork.tsx     Teacher assignment and submission review workflows
-web/src/StudentPortal.tsx     Student assignment and submission workflow
+web/src/ClassroomWork.tsx     Teacher assignment editor, due dates, rubrics, copy, and submission review
+web/src/StudentPortal.tsx     Student assignments, late labels, published feedback, catch-up cards, and journals
+web/src/AssignmentJournal.tsx Student private assignment reflections and teacher review
+web/src/CatchUpCards.tsx      Teacher catch-up card editor and recipient/content selection
 web/src/LessonLibrary.tsx     Teacher lesson library; CodeLesson.tsx edits and safely previews custom pages
 web/src/QuizLibrary.tsx       Teacher quiz library and classroom rounds
 web/src/StudentQuizPage.tsx   Student quiz selector, autosaved attempts, and score/solution view
@@ -114,7 +116,7 @@ Database: `src/db/client.ts`, `src/db/bootstrap.ts`, `src/db/migrations/`
 Files: `src/file-storage.ts`, `web/src/ClassroomWork.tsx`
 Authentication: `src/auth/session.ts`
 Shared Services: `src/security.ts`, `src/http-error.ts`
-Tests: `bun test` (file validation and roster parsing; optional PostgreSQL API integration via `CLASSROOM_TEST_DATABASE_URL`; no browser suite)
+Tests: `bun test` (unit tests plus PostgreSQL API integration via `CLASSROOM_TEST_DATABASE_URL`; no browser suite)
 
 ---
 

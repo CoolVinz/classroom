@@ -105,7 +105,7 @@ export const rosterToolRoutes = new Elysia({ prefix: "/api" })
   .get("/teacher-tools/equipment", async ({ request, set }) => {
     const { id } = await requireActor(request);
     set.headers["cache-control"] = "no-store";
-    const [items, loans] = await Promise.all([
+    const [items, loans, maintenance] = await Promise.all([
       sql`SELECT id, tag, title, archived, revision FROM classroom.equipment_items WHERE teacher_id = ${id}
         ORDER BY archived, title, tag, id`,
       sql`SELECT l.id, l.item_id AS "itemId", l.classroom_id AS "classroomId", c.name AS "classroomName",
@@ -114,8 +114,12 @@ export const rosterToolRoutes = new Elysia({ prefix: "/api" })
         FROM classroom.equipment_loans l JOIN classroom.equipment_items i ON i.id = l.item_id
         JOIN classroom.classrooms c ON c.id = l.classroom_id LEFT JOIN classroom.students s ON s.id = l.student_id
         WHERE i.teacher_id = ${id} ORDER BY l.returned_at NULLS FIRST, l.borrowed_at DESC, l.id`,
+      sql`SELECT m.id, m.item_id AS "itemId", i.tag, i.title AS "itemTitle", m.issue, m.repair_note AS "repairNote",
+          m.opened_at AS "openedAt", m.closed_at AS "closedAt"
+        FROM classroom.equipment_maintenance m JOIN classroom.equipment_items i ON i.id = m.item_id
+        WHERE i.teacher_id = ${id} ORDER BY m.closed_at NULLS FIRST, m.opened_at DESC, m.id`,
     ]);
-    return { items, loans };
+    return { items, loans, maintenance };
   })
   .post("/teacher-tools/equipment", async ({ request, body }) => {
     checkRequestOrigin(request);
@@ -138,6 +142,8 @@ export const rosterToolRoutes = new Elysia({ prefix: "/api" })
         if (body.archived) {
           const [loan] = await tx`SELECT id FROM classroom.equipment_loans WHERE item_id = ${params.id} AND returned_at IS NULL`;
           if (loan) throw new HttpError(409, "รับคืนอุปกรณ์ก่อนเก็บเข้าคลัง");
+          const [repair] = await tx`SELECT id FROM classroom.equipment_maintenance WHERE item_id = ${params.id} AND closed_at IS NULL`;
+          if (repair) throw new HttpError(409, "ปิดงานซ่อมก่อนเก็บอุปกรณ์เข้าคลัง");
         }
         await tx`UPDATE classroom.equipment_items SET tag = ${tag}, title = ${title},
           archived = ${body.archived}, revision = revision + 1 WHERE id = ${params.id}`;
@@ -160,6 +166,8 @@ export const rosterToolRoutes = new Elysia({ prefix: "/api" })
       const [item] = await tx`SELECT id FROM classroom.equipment_items WHERE teacher_id = ${id}
         AND id = ${params.id} AND NOT archived FOR UPDATE`;
       if (!item) throw new HttpError(404, "ไม่พบอุปกรณ์ที่ให้ยืมได้");
+      const [repair] = await tx`SELECT id FROM classroom.equipment_maintenance WHERE item_id = ${params.id} AND closed_at IS NULL`;
+      if (repair) throw new HttpError(409, "อุปกรณ์นี้อยู่ระหว่างซ่อมและยังให้ยืมไม่ได้");
       const [loan] = await tx`INSERT INTO classroom.equipment_loans (item_id, classroom_id, student_id, due_on, checkout_note)
         VALUES (${params.id}, ${body.classroomId}, ${body.studentId}, ${body.dueOn}::date, ${body.note.trim()})
         ON CONFLICT (item_id) WHERE returned_at IS NULL DO NOTHING RETURNING id`;
@@ -167,6 +175,35 @@ export const rosterToolRoutes = new Elysia({ prefix: "/api" })
       return loan;
     });
   }, { params: itemParams, body: t.Object({ classroomId: toolUuid, studentId: toolUuid, dueOn: t.Nullable(date), note: t.String({ maxLength: 500 }) }) })
+  .post("/teacher-tools/equipment/:id/maintenance", async ({ request, params, body }) => {
+    checkRequestOrigin(request);
+    const { id } = await requireActor(request);
+    const issue = cleanText(body.issue, 1000);
+    if (!issue) throw new HttpError(422, "ระบุปัญหาที่พบก่อน");
+    return sql.begin(async (tx) => {
+      const [item] = await tx`SELECT id FROM classroom.equipment_items WHERE teacher_id = ${id}
+        AND id = ${params.id} AND NOT archived FOR UPDATE`;
+      if (!item) throw new HttpError(404, "ไม่พบอุปกรณ์ที่ใช้งานอยู่");
+      const [record] = await tx`INSERT INTO classroom.equipment_maintenance (item_id, issue)
+        VALUES (${params.id}, ${issue}) ON CONFLICT (item_id) WHERE closed_at IS NULL DO NOTHING RETURNING id`;
+      if (!record) throw new HttpError(409, "อุปกรณ์นี้มีรายการซ่อมที่ยังไม่ปิด");
+      return record;
+    });
+  }, { params: itemParams, body: t.Object({ issue: t.String({ minLength: 1, maxLength: 1000 }) }) })
+  .post("/teacher-tools/equipment/maintenance/:id/close", async ({ request, params, body }) => {
+    checkRequestOrigin(request);
+    const { id } = await requireActor(request);
+    return sql.begin(async (tx) => {
+      const [maintenance] = await tx`SELECT m.item_id AS "itemId" FROM classroom.equipment_maintenance m
+        JOIN classroom.equipment_items i ON i.id = m.item_id WHERE m.id = ${params.id} AND i.teacher_id = ${id}`;
+      if (!maintenance) throw new HttpError(404, "ไม่พบรายการซ่อมนี้");
+      await tx`SELECT id FROM classroom.equipment_items WHERE id = ${maintenance.itemId} AND teacher_id = ${id} FOR UPDATE`;
+      const [closed] = await tx`UPDATE classroom.equipment_maintenance SET repair_note = ${cleanText(body.repairNote, 1000)},
+        closed_at = clock_timestamp() WHERE id = ${params.id} AND closed_at IS NULL RETURNING id`;
+      if (!closed) throw new HttpError(409, "รายการซ่อมนี้ปิดไปแล้ว");
+      return { ok: true };
+    });
+  }, { params: itemParams, body: t.Object({ repairNote: t.String({ maxLength: 1000 }) }) })
   .post("/teacher-tools/equipment/loans/:id/return", async ({ request, params, body }) => {
     checkRequestOrigin(request);
     const { id } = await requireActor(request);

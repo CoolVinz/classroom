@@ -564,11 +564,13 @@ export async function deleteStoredFile(fileId: string, scope: { teacherId: strin
         FROM classroom.files f JOIN classroom.classrooms c ON c.id = f.classroom_id
         WHERE f.id = ${fileId} AND (
           (${teacherId}::uuid IS NOT NULL AND c.owner_id = ${teacherId})
-          OR (${studentAccountId}::uuid IS NOT NULL AND f.kind = 'working'
+          OR (${studentAccountId}::uuid IS NOT NULL AND f.kind IN ('working', 'journal')
             AND c.archived_at IS NULL
             AND EXISTS (SELECT 1 FROM classroom.students s JOIN classroom.assignments a ON a.id = f.assignment_id
               WHERE s.id = f.student_id AND s.account_id = ${studentAccountId}
-                AND s.classroom_id = f.classroom_id AND s.archived_at IS NULL AND a.archived_at IS NULL))
+                AND s.classroom_id = f.classroom_id AND s.archived_at IS NULL AND a.archived_at IS NULL
+                AND (f.kind = 'working' OR EXISTS (SELECT 1 FROM classroom.assignment_journal_images ji
+                  JOIN classroom.assignment_journal_entries je ON je.id = ji.entry_id WHERE ji.file_id = f.id AND je.student_id = s.id))))
         ) FOR UPDATE OF f
       `;
       if (!file) throw new HttpError(404, "ไม่พบไฟล์นี้");

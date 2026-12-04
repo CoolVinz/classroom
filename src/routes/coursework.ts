@@ -7,7 +7,7 @@ import { basename, resolve } from "node:path";
 import { sql } from "../db/client";
 import { requireActor } from "../auth/session";
 import { HttpError } from "../http-error";
-import { checkRequestOrigin, cleanText, normalizeEmail, studentEmailForCode } from "../security";
+import { checkRequestOrigin, cleanText, normalizeEmail, studentEmailForCode, validCalendarDate } from "../security";
 import { deleteStoredFile, maxStoredBytes, saveFileThumbnail, storedFilePath, uploadRoot, validateMaterialUpload, validateThumbnail, validateUpload, type UploadKind } from "../file-storage";
 
 async function ownedClassroom(classroomId: string, ownerId: string, includeArchived = false) {
@@ -35,6 +35,20 @@ const maximumScore = t.Number({ minimum: 0.01, maximum: 9999999999.99 });
 
 function hasTwoDecimalPlaces(value: number) {
   return Number.isFinite(value) && Math.round(value * 100) === value * 100;
+}
+
+type RubricCriterion = { name: string; maxPoints: number };
+function normalizeRubric(value: RubricCriterion[] | null | undefined, maxScore: number) {
+  if (value == null) return null;
+  if (value.length < 1 || value.length > 20) throw new HttpError(422, "เกณฑ์คะแนนต้องมี 1–20 ข้อ");
+  const rubric = value.map((criterion) => ({ name: cleanText(criterion.name, 120), maxPoints: criterion.maxPoints }));
+  if (rubric.some((criterion) => !criterion.name || !hasTwoDecimalPlaces(criterion.maxPoints) || criterion.maxPoints <= 0) ||
+      new Set(rubric.map((criterion) => criterion.name.toLocaleLowerCase())).size !== rubric.length) {
+    throw new HttpError(422, "ตรวจชื่อเกณฑ์และคะแนนเต็มของแต่ละข้อ");
+  }
+  const total = rubric.reduce((sum, criterion) => sum + criterion.maxPoints, 0);
+  if (Math.round(total * 100) !== Math.round(maxScore * 100)) throw new HttpError(422, "ผลรวมคะแนนเกณฑ์ต้องเท่ากับคะแนนเต็มของงาน");
+  return rubric;
 }
 
 async function bulkAssessmentPreview(db: postgres.ISql, classroomId: string, assignmentId: string, teacherId: string, lock = false) {
@@ -133,7 +147,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
     return sql`
-      SELECT a.id, a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.max_score AS "maxScore", a.archived_at IS NOT NULL AS archived,
+      SELECT a.id, a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.max_score AS "maxScore", a.due_on::text AS "dueOn", a.rubric, a.rubric_locked_at AS "rubricLockedAt", a.archived_at IS NOT NULL AS archived,
         a.created_at AS "createdAt", COUNT(f.id) FILTER (WHERE f.kind <> 'working')::int AS "fileCount"
       FROM classroom.assignments a
       LEFT JOIN classroom.files f ON f.assignment_id = a.id
@@ -146,30 +160,38 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
     const maxScore = body.maxScore ?? 100;
+    if (body.dueOn && !validCalendarDate(body.dueOn)) throw new HttpError(422, "วันที่กำหนดส่งไม่ถูกต้อง");
+    const rubric = normalizeRubric(body.rubric, maxScore);
     if (!hasTwoDecimalPlaces(maxScore)) throw new HttpError(422, "คะแนนเต็มต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
     if (body.teachableImageLab && body.wioLab) throw new HttpError(422, "เลือกแล็บได้หนึ่งรูปแบบต่องาน");
     return sql.begin(async (tx) => {
       if (body.groupSetId) await verifyGroupSet(tx, params.classroomId, body.groupSetId);
       const [assignment] = await tx`
-        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, submission_checklist)
-        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null}, ${checklistItems(body.submissionChecklist ?? [])}::text[])
+        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, submission_checklist, due_on, rubric)
+        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null}, ${checklistItems(body.submissionChecklist ?? [])}::text[], ${body.dueOn ?? null}::date, ${rubric ? sql.json(rubric) : null})
         RETURNING id, title, instructions, wio_lab AS "wioLab", teachable_image_lab AS "teachableImageLab",
-          group_set_id AS "groupSetId", max_score AS "maxScore", created_at AS "createdAt", submission_checklist AS "submissionChecklist"`;
+          group_set_id AS "groupSetId", max_score AS "maxScore", created_at AS "createdAt", submission_checklist AS "submissionChecklist", due_on::text AS "dueOn", rubric, rubric_locked_at AS "rubricLockedAt"`;
       return assignment;
     });
-  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId, submissionChecklist }) })
+  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), dueOn: t.Optional(t.Nullable(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))), rubric: t.Optional(t.Nullable(t.Array(t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), maxPoints: maximumScore }), { minItems: 1, maxItems: 20 }))), wioLab, teachableImageLab, groupSetId, submissionChecklist }) })
   .patch("/classrooms/:classroomId/assignments/:assignmentId", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
     await sql.begin(async (tx) => {
-      const [assignment] = await tx<{ groupSetId: string | null; wioLab: string | null; teachableImageLab: boolean }[]>`
-        SELECT a.group_set_id AS "groupSetId", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab"
+      const [assignment] = await tx<{ groupSetId: string | null; wioLab: string | null; teachableImageLab: boolean; maxScore: number; rubric: RubricCriterion[] | null; rubricLockedAt: string | null }[]>`
+        SELECT a.group_set_id AS "groupSetId", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
+          a.max_score AS "maxScore", a.rubric, a.rubric_locked_at AS "rubricLockedAt"
         FROM classroom.assignments a
         JOIN classroom.classrooms c ON c.id = a.classroom_id
         WHERE a.id = ${params.assignmentId} AND a.classroom_id = ${params.classroomId}
           AND c.owner_id = ${actor.id} AND c.archived_at IS NULL
           AND (${body.archived === false} OR a.archived_at IS NULL) FOR UPDATE OF a`;
       if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
+      if (body.dueOn && !validCalendarDate(body.dueOn)) throw new HttpError(422, "วันที่กำหนดส่งไม่ถูกต้อง");
+      const nextMaxScore = body.maxScore ?? assignment.maxScore;
+      const nextRubric = body.rubric === undefined ? assignment.rubric : normalizeRubric(body.rubric, nextMaxScore);
+      if (assignment.rubricLockedAt && body.rubric !== undefined) throw new HttpError(409, "เกณฑ์คะแนนล็อกแล้วหลังบันทึกคะแนนแรก");
+      if (body.maxScore !== undefined && nextRubric) normalizeRubric(nextRubric, nextMaxScore);
       const nextWioLab = body.wioLab === undefined ? assignment.wioLab : body.wioLab;
       const nextTeachableLab = body.teachableImageLab ?? assignment.teachableImageLab;
       if (nextTeachableLab && nextWioLab) throw new HttpError(422, "เลือกแล็บได้หนึ่งรูปแบบต่องาน");
@@ -191,6 +213,8 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
           submission_checklist = COALESCE(${body.submissionChecklist ? checklistItems(body.submissionChecklist) : null}::text[], submission_checklist),
           wio_lab = ${nextWioLab}, teachable_image_lab = ${nextTeachableLab},
           max_score = COALESCE(${body.maxScore ?? null}, max_score),
+          due_on = CASE WHEN ${body.dueOn === undefined} THEN due_on ELSE ${body.dueOn ?? null}::date END,
+          rubric = CASE WHEN ${body.rubric === undefined} THEN rubric ELSE ${nextRubric ? sql.json(nextRubric) : null} END,
           group_set_id = ${body.groupSetId === undefined ? assignment.groupSetId : body.groupSetId},
           archived_at = CASE WHEN ${body.archived === undefined} THEN archived_at
             WHEN ${body.archived === true} THEN NOW() ELSE NULL END
@@ -198,7 +222,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       `;
     });
     return { ok: true };
-  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), wioLab, teachableImageLab, groupSetId, submissionChecklist, archived: t.Optional(t.Boolean()) }) })
+  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), dueOn: t.Optional(t.Nullable(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))), rubric: t.Optional(t.Nullable(t.Array(t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), maxPoints: maximumScore }), { minItems: 1, maxItems: 20 }))), wioLab, teachableImageLab, groupSetId, submissionChecklist, archived: t.Optional(t.Boolean()) }) })
   .get("/classrooms/:classroomId/assignments/:assignmentId/assessments", async ({ params, query, request }) => {
     const actor = await requireActor(request);
     await ownedAssignment(params.classroomId, params.assignmentId, actor.id, true);
@@ -215,10 +239,14 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         latest.submitted_by_account_id IS NOT NULL AS "latestStudentSubmission",
         latest.thumbnail_size_bytes IS NOT NULL AS "latestThumbnailAvailable",
         latest.material_storage_name IS NOT NULL AS "latestMaterialAvailable",
+        first_work."firstSubmissionAt", (a.due_on IS NOT NULL AND first_work."firstSubmissionAt" IS NOT NULL
+          AND (first_work."firstSubmissionAt" AT TIME ZONE 'Asia/Bangkok')::date > a.due_on) AS "firstSubmissionLate",
         q.draft_score AS "draftScore", COALESCE(q.draft_feedback, '') AS "draftFeedback",
+        q.draft_criterion_scores AS "draftCriterionScores",
         COALESCE(q.draft_revision, 0)::int AS "draftRevision", q.draft_updated_at AS "draftUpdatedAt",
         q.published_score AS "publishedScore", q.published_max_score AS "publishedMaxScore",
         q.published_feedback AS "publishedFeedback", q.published_revision AS "publishedRevision", q.published_at AS "publishedAt",
+        q.published_criterion_scores AS "publishedCriterionScores",
         (q.draft_updated_at IS NOT NULL AND EXISTS (
           SELECT 1 FROM classroom.files f WHERE f.assignment_id = ${params.assignmentId}
             AND f.student_id = s.id AND f.kind IN ('model', 'submission')
@@ -230,8 +258,13 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
             AND NOT (f.id = ANY(COALESCE(q.published_reviewed_file_ids, ARRAY[]::uuid[])))
         )) AS "publishedHasNewWork"
       FROM classroom.students s
+      JOIN classroom.assignments a ON a.id = ${params.assignmentId} AND a.classroom_id = s.classroom_id
       LEFT JOIN classroom.assignment_assessments q
         ON q.assignment_id = ${params.assignmentId} AND q.student_id = s.id
+      LEFT JOIN LATERAL (
+        SELECT MIN(f.created_at) AS "firstSubmissionAt" FROM classroom.files f
+        WHERE f.assignment_id = ${params.assignmentId} AND f.student_id = s.id AND f.kind IN ('model', 'submission')
+      ) first_work ON TRUE
       LEFT JOIN LATERAL (
         SELECT COUNT(*) AS submission_count FROM classroom.files f
         WHERE f.assignment_id = ${params.assignmentId} AND f.student_id = s.id AND f.kind IN ('model', 'submission')
@@ -246,9 +279,9 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       ORDER BY s.archived_at NULLS FIRST, s.student_number NULLS LAST, s.display_name, s.id
       LIMIT 20 OFFSET ${(page - 1) * 20}
     `;
-    const [assignment] = await sql<{ maxScore: number }[]>`SELECT max_score AS "maxScore" FROM classroom.assignments WHERE id = ${params.assignmentId}`;
+    const [assignment] = await sql<{ maxScore: number; dueOn: string | null; rubric: RubricCriterion[] | null; rubricLockedAt: string | null }[]>`SELECT max_score AS "maxScore", due_on::text AS "dueOn", rubric, rubric_locked_at AS "rubricLockedAt" FROM classroom.assignments WHERE id = ${params.assignmentId}`;
     return {
-      maxScore: assignment!.maxScore, page, pageSize: 20, total: count.total,
+      maxScore: assignment!.maxScore, dueOn: assignment!.dueOn, rubric: assignment!.rubric, rubricLockedAt: assignment!.rubricLockedAt, page, pageSize: 20, total: count.total,
       students: students.map((student) => ({
         studentId: student.studentId, studentName: student.studentName, studentCode: student.studentCode,
         studentNumber: student.studentNumber, archived: student.archived, submissionCount: student.submissionCount,
@@ -258,10 +291,12 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
           sizeBytes: student.latestFileSize, createdAt: student.latestFileCreatedAt,
           studentSubmission: student.latestStudentSubmission, thumbnailAvailable: student.latestThumbnailAvailable, materialAvailable: student.latestMaterialAvailable,
         } : null,
-        draftScore: student.draftScore, draftFeedback: student.draftFeedback, draftRevision: student.draftRevision,
+        firstSubmissionAt: student.firstSubmissionAt,
+        firstSubmissionLate: student.firstSubmissionLate,
+        draftScore: student.draftScore, draftFeedback: student.draftFeedback, draftCriterionScores: student.draftCriterionScores, draftRevision: student.draftRevision,
         draftUpdatedAt: student.draftUpdatedAt, draftHasNewWork: student.draftHasNewWork,
         publishedScore: student.publishedScore, publishedMaxScore: student.publishedMaxScore,
-        publishedFeedback: student.publishedFeedback, publishedRevision: student.publishedRevision, publishedAt: student.publishedAt,
+        publishedFeedback: student.publishedFeedback, publishedCriterionScores: student.publishedCriterionScores, publishedRevision: student.publishedRevision, publishedAt: student.publishedAt,
         publishedHasNewWork: student.publishedHasNewWork,
       })),
     };
@@ -286,6 +321,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         UPDATE classroom.assignment_assessments
         SET published_score = draft_score, published_max_score = ${preview.assignment.maxScore}::numeric,
           published_feedback = draft_feedback, published_reviewed_file_ids = draft_reviewed_file_ids,
+          published_criterion_scores = draft_criterion_scores,
           published_revision = draft_revision, published_at = NOW()
         WHERE assignment_id = ${params.assignmentId} AND classroom_id = ${params.classroomId}
           AND student_id = ANY(${preview.studentIds}::uuid[]) AND published_score IS NULL
@@ -298,16 +334,27 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
   .put("/classrooms/:classroomId/assignments/:assignmentId/students/:studentId/assessment", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
-    if (!hasTwoDecimalPlaces(body.score)) throw new HttpError(422, "คะแนนต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
     const revision = await sql.begin(async (tx) => {
-      const [assignment] = await tx<{ maxScore: number }[]>`
-        SELECT a.max_score AS "maxScore" FROM classroom.assignments a
+      const [assignment] = await tx<{ maxScore: number; rubric: RubricCriterion[] | null }[]>`
+        SELECT a.max_score AS "maxScore", a.rubric FROM classroom.assignments a
         JOIN classroom.classrooms c ON c.id = a.classroom_id
         WHERE a.id = ${params.assignmentId} AND a.classroom_id = ${params.classroomId}
-          AND c.owner_id = ${actor.id} AND c.archived_at IS NULL FOR SHARE OF a
+          AND c.owner_id = ${actor.id} AND c.archived_at IS NULL FOR UPDATE OF a
       `;
       if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
-      if (body.score > assignment.maxScore) throw new HttpError(422, "คะแนนต้องไม่เกินคะแนนเต็ม");
+      let score = body.score;
+      let criterionScores: number[] = [];
+      if (assignment.rubric) {
+        if (!body.criterionScores || body.criterionScores.length !== assignment.rubric.length ||
+          body.criterionScores.some((value, index) => !hasTwoDecimalPlaces(value) || value < 0 || value > assignment.rubric![index]!.maxPoints)) {
+          throw new HttpError(422, "กรอกคะแนนทุกเกณฑ์ให้ถูกต้อง");
+        }
+        criterionScores = body.criterionScores;
+        score = criterionScores.reduce((sum, value) => sum + value, 0);
+        if (Math.round(score * 100) !== Math.round(body.score * 100)) throw new HttpError(422, "ผลรวมคะแนนเกณฑ์ไม่ตรงกับคะแนนรวม");
+      } else if (body.criterionScores?.length) throw new HttpError(422, "งานนี้ไม่มีเกณฑ์คะแนน");
+      if (!hasTwoDecimalPlaces(score)) throw new HttpError(422, "คะแนนต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
+      if (score > assignment.maxScore) throw new HttpError(422, "คะแนนต้องไม่เกินคะแนนเต็ม");
       const [student] = await tx`SELECT id FROM classroom.students WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId}`;
       if (!student) throw new HttpError(404, "ไม่พบนักเรียนนี้");
       const [current] = await tx<{ draftRevision: number }[]>`
@@ -326,20 +373,22 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       if (reviewed.ids.length !== body.reviewedFileIds.length) throw new HttpError(409, "ไฟล์งานเปลี่ยนไปแล้ว กรุณาโหลดใหม่ก่อนบันทึก");
       const [saved] = await tx<{ draftRevision: number }[]>`
         INSERT INTO classroom.assignment_assessments
-          (assignment_id, classroom_id, student_id, draft_score, draft_feedback, draft_reviewed_file_ids, draft_revision, draft_updated_at)
-        VALUES (${params.assignmentId}, ${params.classroomId}, ${params.studentId}, ${body.score}, ${body.feedback.trim()}, ${reviewed.ids}, 1, NOW())
+          (assignment_id, classroom_id, student_id, draft_score, draft_feedback, draft_reviewed_file_ids, draft_criterion_scores, draft_revision, draft_updated_at)
+        VALUES (${params.assignmentId}, ${params.classroomId}, ${params.studentId}, ${score}, ${body.feedback.trim()}, ${reviewed.ids}, ${sql.json(criterionScores)}, 1, NOW())
         ON CONFLICT (assignment_id, student_id) DO UPDATE SET
           draft_score = EXCLUDED.draft_score, draft_feedback = EXCLUDED.draft_feedback,
           draft_reviewed_file_ids = EXCLUDED.draft_reviewed_file_ids,
+          draft_criterion_scores = EXCLUDED.draft_criterion_scores,
           draft_revision = classroom.assignment_assessments.draft_revision + 1, draft_updated_at = NOW()
         WHERE classroom.assignment_assessments.draft_revision = ${body.revision}
         RETURNING draft_revision AS "draftRevision"
       `;
       if (!saved) throw new HttpError(409, "งานถูกแก้ไขจากหน้าจออื่น กรุณาโหลดข้อมูลใหม่");
+      await tx`UPDATE classroom.assignments SET rubric_locked_at = COALESCE(rubric_locked_at, NOW()) WHERE id = ${params.assignmentId}`;
       return saved.draftRevision;
     });
     return { ok: true, revision };
-  }, { body: t.Object({ score: t.Number({ minimum: 0, maximum: 9999999999.99 }), feedback: t.String({ maxLength: 5000 }), revision: t.Integer({ minimum: 0 }), reviewedFileIds: t.Array(t.String({ format: "uuid" })) }) })
+  }, { body: t.Object({ score: t.Number({ minimum: 0, maximum: 9999999999.99 }), criterionScores: t.Optional(t.Array(t.Number({ minimum: 0, maximum: 9999999999.99 }), { maxItems: 20 })), feedback: t.String({ maxLength: 5000 }), revision: t.Integer({ minimum: 0 }), reviewedFileIds: t.Array(t.String({ format: "uuid" })) }) })
   .post("/classrooms/:classroomId/assignments/:assignmentId/students/:studentId/assessment/publish", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
@@ -355,6 +404,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         UPDATE classroom.assignment_assessments SET
           published_score = draft_score, published_max_score = ${assignment.maxScore},
           published_feedback = draft_feedback, published_reviewed_file_ids = draft_reviewed_file_ids,
+          published_criterion_scores = draft_criterion_scores,
           published_revision = ${body.revision}, published_at = NOW()
         WHERE assignment_id = ${params.assignmentId} AND classroom_id = ${params.classroomId}
           AND student_id = ${params.studentId} AND draft_revision = ${body.revision} AND draft_score IS NOT NULL
@@ -371,7 +421,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     await ownedAssignment(params.classroomId, params.assignmentId, actor.id, true);
     const [result] = await sql`
       UPDATE classroom.assignment_assessments q SET published_score = NULL, published_max_score = NULL,
-        published_feedback = NULL, published_reviewed_file_ids = NULL, published_revision = NULL, published_at = NULL
+        published_feedback = NULL, published_reviewed_file_ids = NULL, published_criterion_scores = NULL, published_revision = NULL, published_at = NULL
       FROM classroom.classrooms c WHERE q.assignment_id = ${params.assignmentId}
         AND q.classroom_id = ${params.classroomId} AND q.student_id = ${params.studentId}
         AND c.id = q.classroom_id AND c.owner_id = ${actor.id} AND c.archived_at IS NULL
@@ -389,9 +439,12 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         s.display_name AS "studentName", f.kind, f.original_name AS "originalName",
         f.media_type AS "mediaType", f.size_bytes AS "sizeBytes", f.material_storage_name IS NOT NULL AS "materialAvailable", f.created_at AS "createdAt",
         f.submitted_by_account_id IS NOT NULL AS "studentSubmission",
-        f.thumbnail_size_bytes IS NOT NULL AS "thumbnailAvailable"
+        f.thumbnail_size_bytes IS NOT NULL AS "thumbnailAvailable",
+        (a.due_on IS NOT NULL AND (f.created_at AT TIME ZONE 'Asia/Bangkok')::date > a.due_on) AS late
       FROM classroom.files f LEFT JOIN classroom.students s ON s.id = f.student_id
+      JOIN classroom.assignments a ON a.id = f.assignment_id
       WHERE f.classroom_id = ${params.classroomId} AND f.assignment_id = ${params.assignmentId}
+        AND f.kind <> 'journal'
         AND (${query.studentId ?? null}::uuid IS NULL OR f.student_id = ${query.studentId ?? null})
         AND (${query.kind ?? null}::text IS NULL OR f.kind = ${query.kind ?? null})
       ORDER BY f.created_at DESC
@@ -422,7 +475,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       await sql.begin(async (tx) => {
         await tx.unsafe("SELECT pg_advisory_xact_lock(870010022)");
         const [context] = await tx<{ id: string; student: string | null }[]>`
-          SELECT a.id,
+      SELECT a.id,
             CASE WHEN ${body.studentId ?? null}::uuid IS NULL THEN NULL ELSE s.id END AS student
           FROM classroom.assignments a
           JOIN classroom.classrooms c ON c.id = a.classroom_id

@@ -58,6 +58,9 @@ describe("student submission API", () => {
     const { teacherToolRoutes } = await import("./routes/teacher-tools");
     const { classroomSupportRoutes } = await import("./routes/classroom-support");
     const { rosterToolRoutes } = await import("./routes/roster-tools");
+    const { assignmentToolRoutes } = await import("./routes/assignment-tools");
+    const { catchUpCardRoutes } = await import("./routes/catch-up-cards");
+    const { journalRoutes } = await import("./routes/journals");
     const [{ authRoutes }, { studentAuthRoutes }, { classroomRoutes }, { courseworkRoutes }, { studentCourseworkRoutes }, { attendanceScheduleRoutes }, { studentAttendanceRoutes }, { lessonPageApiRoutes }, { quizRoutes, studentQuizRoutes }, { gradebookRoutes }, { groupSetRoutes }, { handleAppError }] = await Promise.all([
       import("./routes/auth"), import("./routes/student-auth"), import("./routes/classrooms"),
       import("./routes/coursework"), import("./routes/student-coursework"), import("./routes/attendance-schedule"), import("./routes/student-attendance"),
@@ -67,7 +70,7 @@ describe("student submission API", () => {
       import("./routes/group-sets"), import("./error-handler"),
     ]);
     const { ensureUploadRoot, cleanupUnusedLessonImages } = await import("./file-storage");
-    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes).use(classroomSupportRoutes).use(rosterToolRoutes);
+    const app = new Elysia().onError(handleAppError).use(authRoutes).use(studentAuthRoutes).use(classroomRoutes).use(attendanceScheduleRoutes).use(courseworkRoutes).use(assignmentToolRoutes).use(catchUpCardRoutes).use(journalRoutes).use(studentCourseworkRoutes).use(studentAttendanceRoutes).use(quizRoutes).use(aiImportRoutes).use(studentQuizRoutes).use(gradebookRoutes).use(groupSetRoutes).use(lessonPageApiRoutes).use(worksheetRoutes).use(studentWorksheetRoutes).use(galleryRoutes).use(teacherToolRoutes).use(classroomSupportRoutes).use(rosterToolRoutes);
     const teacherId = randomUUID(); const accountId = randomUUID();
     const roomA = randomUUID(); const roomB = randomUUID(); const emptyRoom = randomUUID();
     const studentA = randomUUID(); const studentB = randomUUID(); const studentC = randomUUID(); const studentD = randomUUID();
@@ -2064,12 +2067,134 @@ describe("student submission API", () => {
       expect((await advance(2)).status).toBe(200);
       expect((await (await learningRequest(rotationPath)).json()).rotation).toMatchObject({ round: 2, endsAt: null });
 
+      const sourceAssignmentResponse = await learningRequest(`/classrooms/${roomA}/assignments`, "POST", teacherHeaders, {
+        title: "Copy source", instructions: "Original directions", maxScore: 10, dueOn: "2026-11-23", submissionChecklist: ["Save work"],
+      });
+      expect(sourceAssignmentResponse.status).toBe(200);
+      const sourceAssignment = await sourceAssignmentResponse.json() as { id: string };
+      const sourceWorksheetId = randomUUID();
+      const sourceWorksheetBytes = Buffer.from("%PDF-1.7\nWorksheet copy fixture");
+      await Bun.write(resolve(uploadDir, sourceWorksheetId), sourceWorksheetBytes);
+      await sql`INSERT INTO classroom.files (id, classroom_id, assignment_id, uploaded_by, kind, original_name, storage_name, media_type, size_bytes)
+        VALUES (${sourceWorksheetId}, ${roomA}, ${sourceAssignment.id}, ${teacherId}, 'worksheet', 'worksheet.pdf', ${sourceWorksheetId}, 'application/pdf', ${sourceWorksheetBytes.length})`;
+      const missingWorksheetId = randomUUID();
+      await sql`INSERT INTO classroom.files (id, classroom_id, assignment_id, uploaded_by, kind, original_name, storage_name, media_type, size_bytes, created_at)
+        VALUES (${missingWorksheetId}, ${roomA}, ${sourceAssignment.id}, ${teacherId}, 'worksheet', 'missing.pdf', ${missingWorksheetId}, 'application/pdf', 1, NOW() + INTERVAL '1 minute')`;
+      const filesBeforeFailedCopy = (await readdir(uploadDir)).sort();
+      const failedCopy = await learningRequest(`/classrooms/${roomA}/assignments/${sourceAssignment.id}/duplicate`, "POST", teacherHeaders, { title: "Must roll back", dueOn: null });
+      expect(failedCopy.status).toBe(404);
+      expect((await readdir(uploadDir)).sort()).toEqual(filesBeforeFailedCopy);
+      await sql`DELETE FROM classroom.files WHERE id = ${missingWorksheetId}`;
+      expect((await learningRequest(`/classrooms/${roomA}/assignments/${sourceAssignment.id}/duplicate`, "POST", otherTeacherHeaders, { title: "Foreign copy" })).status).toBe(404);
+      const duplicateResponse = await learningRequest(`/classrooms/${roomA}/assignments/${sourceAssignment.id}/duplicate`, "POST", teacherHeaders, { title: "Copy with fresh work", dueOn: null });
+      expect(duplicateResponse.status).toBe(200);
+      const duplicate = await duplicateResponse.json() as { id: string };
+      const duplicateData = (await learningRequest(`/classrooms/${roomA}/assignments`)).json as unknown;
+      const duplicateFiles = await (await learningRequest(`/classrooms/${roomA}/assignments/${duplicate.id}/files?kind=worksheet`)).json() as { id: string; originalName: string; sizeBytes: string }[];
+      expect(duplicateFiles).toHaveLength(1);
+      expect(duplicateFiles[0]).toMatchObject({ originalName: "worksheet.pdf", sizeBytes: String(sourceWorksheetBytes.length) });
+      const [{ storageName: duplicateStorage }] = await sql<{ storageName: string }[]>`SELECT storage_name AS "storageName" FROM classroom.files WHERE id = ${duplicateFiles[0]!.id}`;
+      expect(await Bun.file(resolve(uploadDir, duplicateStorage)).arrayBuffer()).toEqual(sourceWorksheetBytes.buffer.slice(sourceWorksheetBytes.byteOffset, sourceWorksheetBytes.byteOffset + sourceWorksheetBytes.byteLength));
+      const duplicateAssignments = await learningRequest(`/classrooms/${roomA}/assignments`);
+      expect(await duplicateAssignments.json()).toContainEqual(expect.objectContaining({ id: duplicate.id, dueOn: null, groupSetId: null, submissionChecklist: ["Save work"] }));
+      void duplicateData;
+
+      const deadlineFile = randomUUID();
+      await sql`INSERT INTO classroom.files (id, classroom_id, assignment_id, student_id, submitted_by_account_id, kind, original_name, storage_name, media_type, size_bytes, created_at)
+        VALUES (${deadlineFile}, ${roomA}, ${sourceAssignment.id}, ${studentA}, ${accountId}, 'submission', 'first.pdf', ${deadlineFile}, 'application/pdf', 4, '2026-11-23 23:59:59+07'::timestamptz)`;
+      const studentAssignmentList = async () => await (await learningRequest("/student/assignments", "GET", studentHeaders)).json() as { assignmentId: string; dueOn: string | null; firstSubmissionLate: boolean }[];
+      expect((await studentAssignmentList()).find((assignment) => assignment.assignmentId === sourceAssignment.id)).toMatchObject({ dueOn: "2026-11-23", firstSubmissionLate: false });
+      await sql`UPDATE classroom.files SET created_at = '2026-11-24 00:00:00+07'::timestamptz WHERE id = ${deadlineFile}`;
+      expect((await studentAssignmentList()).find((assignment) => assignment.assignmentId === sourceAssignment.id)?.firstSubmissionLate).toBe(true);
+      expect(await (await learningRequest(`/student/classrooms/${roomA}/assignments/${sourceAssignment.id}/files`, "GET", studentHeaders)).json()).toContainEqual(expect.objectContaining({ id: deadlineFile, late: true }));
+
+      const rubricResponse = await learningRequest(`/classrooms/${roomA}/assignments`, "POST", teacherHeaders, {
+        title: "Rubric scoring", maxScore: 10,
+        rubric: [{ name: "ขั้นตอน", maxPoints: 4 }, { name: "ผลลัพธ์", maxPoints: 6 }],
+      });
+      expect(rubricResponse.status).toBe(200);
+      const rubricAssignment = await rubricResponse.json() as { id: string };
+      const rubricPath = `/classrooms/${roomA}/assignments/${rubricAssignment.id}`;
+      const assess = (targetStudent: string, score: number, criterionScores: number[], revision = 0) => learningRequest(
+        `${rubricPath}/students/${targetStudent}/assessment`, "PUT", teacherHeaders,
+        { score, criterionScores, feedback: "เกณฑ์คะแนน", revision, reviewedFileIds: [] },
+      );
+      expect((await learningRequest(`${rubricPath}/students/${studentA}/assessment`, "PUT", teacherHeaders, { score: 8, criterionScores: [3, 4], feedback: "ผิด", revision: 0, reviewedFileIds: [] })).status).toBe(422);
+      expect((await assess(studentA, 7, [3, 4])).status).toBe(200);
+      const rubricAssessments = await learningRequest(`${rubricPath}/assessments`);
+      expect(await rubricAssessments.json()).toMatchObject({ rubric: [{ name: "ขั้นตอน", maxPoints: 4 }, { name: "ผลลัพธ์", maxPoints: 6 }] });
+      expect((await learningRequest(rubricPath, "PATCH", teacherHeaders, { rubric: [{ name: "Changed", maxPoints: 10 }], maxScore: 10 })).status).toBe(409);
+      expect((await learningRequest(`${rubricPath}/students/${studentA}/assessment/publish`, "POST", teacherHeaders, { revision: 1 })).status).toBe(200);
+      const studentPublishedRubric = (await studentAssignmentList()).find((assignment) => assignment.assignmentId === rubricAssignment.id) as unknown as { publishedRubric: { name: string }[]; publishedCriterionScores: number[] };
+      expect(studentPublishedRubric).toMatchObject({ publishedRubric: [{ name: "ขั้นตอน" }, { name: "ผลลัพธ์" }], publishedCriterionScores: [3, 4] });
+      expect((await assess(studentB, 9, [4, 5])).status).toBe(200);
+      const rubricPreview = await (await learningRequest(`${rubricPath}/assessments/publish-preview`)).json() as { token: string; counts: { ready: number } };
+      expect(rubricPreview.counts.ready).toBe(1);
+      expect((await learningRequest(`${rubricPath}/assessments/publish`, "POST", teacherHeaders, { token: rubricPreview.token })).status).toBe(200);
+      const peerPublishedRubric = await (await learningRequest("/student/assignments", "GET", peerHeaders)).json() as { assignmentId: string; publishedCriterionScores: number[] }[];
+      expect(peerPublishedRubric.find((assignment) => assignment.assignmentId === rubricAssignment.id)?.publishedCriterionScores).toEqual([4, 5]);
+      expect((await learningRequest(`/classrooms/${roomA}/assignments`, "POST", teacherHeaders, {
+        title: "Invalid rubric", maxScore: 10, rubric: [{ name: "Only half", maxPoints: 5 }],
+      })).status).toBe(422);
+
+      const catchupDay = "2026-11-23";
+      await sql`INSERT INTO classroom.attendance (classroom_id, student_id, attendance_date, status)
+        VALUES (${roomA}, ${studentA}, ${catchupDay}::date, 'absent') ON CONFLICT (student_id, attendance_date) DO UPDATE SET status = 'absent'`;
+      const catchupPath = `/classrooms/${roomA}/tools/catch-up`;
+      const catchupOverview = await (await learningRequest(catchupPath + `?day=${catchupDay}`)).json() as { students: { id: string; absent: boolean }[] };
+      expect(catchupOverview.students).toContainEqual(expect.objectContaining({ id: studentA, absent: true }));
+      expect((await learningRequest(catchupPath + `?day=${catchupDay}`, "GET", otherTeacherHeaders)).status).toBe(404);
+      const catchupCreate = await learningRequest(catchupPath, "POST", teacherHeaders, {
+        attendanceDate: catchupDay, title: "Catch up", instructions: "Review these materials",
+        studentIds: [studentA], assignmentIds: [rubricAssignment.id], lessonIds: [],
+      });
+      expect(catchupCreate.status).toBe(200);
+      const catchupCard = await catchupCreate.json() as { id: string };
+      const studentCards = async (headers: HeadersInit) => await (await learningRequest("/student/catch-up-cards", "GET", headers)).json() as { id: string; items: { kind: string; id: string }[] }[];
+      expect(await studentCards(studentHeaders)).toContainEqual(expect.objectContaining({ id: catchupCard.id, items: [expect.objectContaining({ kind: "assignment", id: rubricAssignment.id })] }));
+      expect(await studentCards(peerHeaders)).toHaveLength(0);
+      const catchupEdit = await learningRequest(catchupPath + "/" + catchupCard.id, "PUT", teacherHeaders, {
+        attendanceDate: catchupDay, title: "Catch up updated", instructions: "Updated instructions",
+        studentIds: [studentA], assignmentIds: [rubricAssignment.id], lessonIds: [], revision: 1,
+      });
+      expect(catchupEdit.status).toBe(200);
+      expect((await learningRequest(catchupPath + "/" + catchupCard.id, "DELETE", teacherHeaders)).status).toBe(200);
+      expect(await studentCards(studentHeaders)).toHaveLength(0);
+
+      const journalPath = `/student/classrooms/${roomA}/assignments/${assignmentA}/journal`;
+      const journalCreate = await learningRequest(journalPath, "POST", studentHeaders, { body: "I tested the prototype today." });
+      expect(journalCreate.status).toBe(200);
+      const journalEntry = await journalCreate.json() as { id: string };
+      const journalImageForm = new FormData(); journalImageForm.set("file", new File([png], "progress.png", { type: "image/png" }));
+      const journalImageResponse = await app.handle(new Request(`http://localhost/api${journalPath}/${journalEntry.id}/images`, { method: "POST", headers: studentHeaders, body: journalImageForm }));
+      expect(journalImageResponse.status).toBe(200);
+      const journalImage = await journalImageResponse.json() as { id: string };
+      const teacherJournalPath = `/classrooms/${roomA}/assignments/${assignmentA}/students/${studentA}/journal`;
+      expect(await (await learningRequest(teacherJournalPath)).json()).toContainEqual(expect.objectContaining({ id: journalEntry.id, body: "I tested the prototype today.", images: [expect.objectContaining({ id: journalImage.id })] }));
+      expect(await (await learningRequest(journalPath, "GET", peerHeaders)).json()).toEqual([]);
+      expect((await learningRequest(journalPath + "/" + journalEntry.id, "PUT", peerHeaders, { body: "Change another student's note" })).status).toBe(404);
+      expect((await app.handle(new Request(`http://localhost/api/student/files/${journalImage.id}/content`, { headers: peerHeaders }))).status).toBe(404);
+      expect((await app.handle(new Request(`http://localhost/api/files/${journalImage.id}/content`, { headers: teacherHeaders }))).status).toBe(200);
+      expect((await learningRequest(journalPath + "/" + journalEntry.id, "DELETE", studentHeaders)).status).toBe(200);
+      expect(await sql`SELECT id FROM classroom.files WHERE id = ${journalImage.id}`).toHaveLength(0);
+      expect(await Bun.file(resolve(uploadDir, journalImage.id)).exists()).toBe(false);
+
       const equipmentPath = "/teacher-tools/equipment";
       const addedEquipment = await learningRequest(equipmentPath, "POST", teacherHeaders, { tag: "WIO-1", title: "Wio Terminal" });
       expect(addedEquipment.status).toBe(200);
       expect((await learningRequest(equipmentPath, "POST", teacherHeaders, { tag: "wio-1", title: "Duplicate" })).status).toBe(409);
-      expect(await (await learningRequest(equipmentPath, "GET", otherTeacherHeaders)).json()).toEqual({ items: [], loans: [] });
+      expect(await (await learningRequest(equipmentPath, "GET", otherTeacherHeaders)).json()).toEqual({ items: [], loans: [], maintenance: [] });
       const itemId = (await addedEquipment.json() as { id: string }).id;
+      const maintenancePath = equipmentPath + "/" + itemId + "/maintenance";
+      expect((await learningRequest(maintenancePath, "POST", teacherHeaders, { issue: "Loose USB connector" })).status).toBe(200);
+      const repairCheckout = await learningRequest(equipmentPath + "/" + itemId + "/checkout", "POST", teacherHeaders, {
+        classroomId: roomA, studentId: studentA, dueOn: null, note: "blocked during repair",
+      });
+      expect(repairCheckout.status).toBe(409);
+      const repairData = await learningRequest(equipmentPath, "GET", teacherHeaders);
+      const openRepair = (await repairData.json() as { maintenance: { id: string; itemId: string; closedAt: string | null }[] }).maintenance.find((repair) => repair.itemId === itemId);
+      expect(openRepair?.closedAt).toBeNull();
+      expect((await learningRequest(equipmentPath + "/maintenance/" + openRepair!.id + "/close", "POST", teacherHeaders, { repairNote: "Resoldered connector" })).status).toBe(200);
       const borrowers = [randomUUID(), randomUUID()];
       await sql`INSERT INTO classroom.students (id, classroom_id, display_name) VALUES
         (${borrowers[0]}, ${roomA}, 'Borrower A'), (${borrowers[1]}, ${roomB}, 'Borrower B')`;
