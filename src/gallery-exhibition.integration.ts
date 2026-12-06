@@ -43,7 +43,7 @@ test.skipIf(!database)("group exhibitions use individual uploads and switch only
   };
   try {
     await waitFor(() => fetch(ws + "/__healthcheck").then((r) => r.ok).catch(() => false));
-    expect(await fetch(ws + "/__gallery_protocol").then((r) => r.text())).toBe("team-exhibition-v1");
+    expect(await fetch(ws + "/__gallery_protocol").then((r) => r.text())).toBe("world-cycle-v1");
     await sql`INSERT INTO classroom.teachers(id,username,display_name,password_hash)
       VALUES(${teacher},${teacher},'Exhibition Teacher','unused'),(${foreignTeacher},${foreignTeacher},'Foreign Teacher','unused')`;
     await sql`INSERT INTO classroom.classrooms(id,owner_id,name)

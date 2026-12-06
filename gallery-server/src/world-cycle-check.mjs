@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { activityBins, isSafeRespawn, safeActivityGround, WorldCycle } from "./world-cycle.mjs";
+import { trainTrack } from "./train-layout.mjs";
+import { studentSpaceCollision } from "./student-space.mjs";
+
+function fixture(count = 12) {
+  let id = 0;
+  const view = { phase: "day", status: "off", revision: 0 };
+  const targets = new Map();
+  const world = new WorldCycle(view, targets, () => ({}), () => "id-" + ++id);
+  const layout = { count, minZ: -1000, route: trainTrack(count), props: studentSpaceCollision(count) };
+  world.bins = activityBins(layout);
+  return { world, view, targets, layout };
+}
+const student = (x, z) => ({ role: "student", x, z, trainSeat: -1, protectedUntil: 0 });
+const noop = () => {};
+const ground = () => 0;
+
+test("teacher overrides, pause and resume preserve time, and phase changes expire old targets", () => {
+  const { world, view, targets, layout } = fixture();
+  assert.equal(world.command("day", 1000), true);
+  assert.equal(view.endsAt, 301_000);
+  const day = view.roundId;
+  assert.equal(world.command("pause", 21_000), true);
+  assert.equal(view.remainingMs, 280_000);
+  world.tick(900_000, new Map(), layout, noop, noop, ground);
+  assert.equal(view.roundId, day);
+  assert.equal(world.command("resume", 901_000), true);
+  assert.equal(view.endsAt, 1_181_000);
+  targets.set("litter", { id: "litter" });
+  world.tick(view.endsAt, new Map(), layout, noop, noop, ground);
+  assert.equal(view.phase, "night");
+  assert.equal(targets.size, 0);
+  assert.equal(world.active(day, 1_181_001), false);
+  assert.equal(world.command("stop", 1_182_000), true);
+  assert.equal(view.phase, "day");
+  assert.equal(view.status, "off");
+});
+
+test("one student can levitate one item and only a bin delivery creates its reward", () => {
+  const { world, view, targets, layout } = fixture();
+  const bin = world.bins[0];
+  const player = student(bin.x, bin.z);
+  const players = new Map([["student", player], ["peer", student(20, -14)]]);
+  world.command("day", 1000);
+  const litter = { id: "paper", kind: "cleanup", x: bin.x + 3, z: bin.z, carrier: "" };
+  targets.set(litter.id, litter);
+  const from = { x: litter.x - 2, y: 0.52, z: litter.z }, to = { ...from, x: litter.x + 2 };
+  assert.equal(world.firstHit(from, to, view.roundId, "student", 0.2, 1100), null); // A closer avatar hit wins.
+  assert.equal(world.firstHit(from, to, view.roundId, "student", 1, 1100).target, litter);
+  assert.equal(world.hit(litter, "student"), null);
+  assert.equal(world.firstHit(from, to, view.roundId, "peer", 1, 1200), null);
+  assert.equal(world.drop("peer"), false);
+  assert.equal(world.drop("student"), true);
+  world.hit(litter, "student");
+  const rewards = [];
+  world.spawnAt = Infinity;
+  world.tick(1200, players, layout, noop, (...reward) => rewards.push(reward), ground);
+  world.tick(1300, players, layout, noop, (...reward) => rewards.push(reward), ground);
+  assert.deepEqual(rewards, [["student", { id: "paper", roundId: view.roundId, kind: "cleanup", points: 1, cap: 10 }]]);
+});
+
+test("zombies chase on foot while safe areas and train riders remain protected", () => {
+  const { world, view, targets, layout } = fixture();
+  world.command("night", 1000);
+  world.spawnAt = Infinity;
+  const zombie = { id: "zombie", kind: "zombie", x: -21, z: -17, rotation: 0, carrier: "" };
+  targets.set(zombie.id, zombie);
+  const players = new Map([["safe", student(0, 0)], ["passenger", { ...student(-21, -17), trainSeat: 0 }],
+    ["victim", student(-21, -18)], ["teacher", { ...student(-21, -17), role: "teacher" }]]);
+  const hit = [];
+  world.tick(1100, players, layout, (id) => hit.push(id), noop, ground);
+  assert.deepEqual(hit, ["victim"]);
+  const result = world.hit(zombie, "student");
+  assert.deepEqual(result, { id: "zombie", kind: "zombie", roundId: view.roundId, points: 1, cap: 10 });
+  assert.equal(targets.size, 0);
+  assert.equal(isSafeRespawn({ x: -8, z: 11 }), true);
+  assert.ok(world.bins.every((bin) => safeActivityGround(bin, layout)));
+});
+
+test("50 synthetic players keep activity counts bounded along the gallery", (context) => {
+  const { world, targets, layout } = fixture(100);
+  const players = new Map(Array.from({ length: 50 }, (_, i) => ["student-" + i, student(i % 2 ? -21 : 21, -14 - Math.floor(i / 4) * 17)]));
+  world.command("night", 1000);
+  const durations = [];
+  for (let now = 1_100; now < 175_000; now += 100) {
+    const started = performance.now();
+    world.tick(now, players, layout, noop, noop, ground);
+    durations.push(performance.now() - started);
+    assert.ok(targets.size <= 12);
+  }
+  assert.ok(targets.size > 0);
+  durations.sort((a, b) => a - b);
+  context.diagnostic("50-player night simulation p95 tick " + durations[Math.floor(durations.length * 0.95)].toFixed(3) + " ms");
+  world.command("day", 180_000);
+  for (let now = 180_100; now < 240_000; now += 100) world.tick(now, players, layout, noop, noop, ground);
+  assert.ok(targets.size > 0 && targets.size <= 24);
+});

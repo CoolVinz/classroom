@@ -3,7 +3,7 @@ import { vehicleSpecs, type VehicleKind } from "../../gallery-server/src/vehicle
 
 export type VehicleState = { id: string; kind: VehicleKind; rental: boolean; x: number; y: number; z: number; rotation: number; revision: number; driverId: string; hitLimit?: number; hitsRemaining?: number; fuelRemaining?: number; fuelCapacity?: number; landing?: boolean };
 export const vehicleNames: Record<VehicleKind, string> = { car: "รถยนต์", bike: "มอเตอร์ไซค์", helicopter: "เฮลิคอปเตอร์", broom: "ไม้กวาดบิน" };
-export const knockMessages: Record<string, string> = { train: "ถูกรถไฟชน", car: "ถูกรถยนต์ชน", bike: "ถูกมอเตอร์ไซค์ชน", helicopter: "ถูกเฮลิคอปเตอร์ชน", broom: "ถูกไม้กวาดบินชน", wand: "ถูกเวทมนตร์", santa: "โดนระเบิดของขวัญซานต้า" };
+export const knockMessages: Record<string, string> = { train: "ถูกรถไฟชน", car: "ถูกรถยนต์ชน", bike: "ถูกมอเตอร์ไซค์ชน", helicopter: "ถูกเฮลิคอปเตอร์ชน", broom: "ถูกไม้กวาดบินชน", wand: "ถูกเวทมนตร์", santa: "โดนระเบิดของขวัญซานต้า", zombie: "ถูกซอมบี้ทำให้ล้ม" };
 export const broomSeatHeight = 0.55;
 
 export function vehicleModel(kind: VehicleKind, patrol = false) {

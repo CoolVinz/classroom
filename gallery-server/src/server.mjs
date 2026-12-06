@@ -11,7 +11,8 @@ import { blockPosition, BLOCK_DEPTH, distanceToNextStation, TRAIN_SPEED, trainTr
 import { canBoardTrain, firstDepartureAt, nextDepartureAt, stationWaitMs } from "./train-rules.mjs";
 import { advanceFuelLanding, advanceVehicle, flightFuelRemaining, hitsMovingBody, LANDING_HEIGHT, trainBodies, validVehicleInput, VEHICLE_BAY_Z, VEHICLE_ENTER_DISTANCE, vehicleKinds, vehicleRespawn, vehicleSpecs } from "./vehicles.mjs";
 import { advanceSanta, canOpenPresent, maxPresents, presentDropMs, presentLifetimeMs, santaPath, insideBombRadius } from "./santa.mjs";
-import { buyItem, isRequestId, readShop, readWallet, useItem, withStudentWallet } from "./wallet.mjs";
+import { activityPoints, awardActivity, buyItem, isRequestId, readShop, readWallet, useItem, withStudentWallet } from "./wallet.mjs";
+import { activityBins, WorldCycle } from "./world-cycle.mjs";
 import { depot, nearPlace, portal, rentalPads, shop } from "./world-places.mjs";
 import { addKnockdown, advanceOfficer, backupPatrol, canArrest, defaultPatrolSettings, jailCell, jailGate, knockdownsUntilBreak, rankWanted, sentenceSeconds } from "./patrol.mjs";
 import { avatarHeight, avatarRadius, blockingProp, clearGround, jumpApex, slidePastProps, studentSpaceCollision } from "./student-space.mjs";
@@ -26,7 +27,10 @@ const Officer = schema({ x: t.number().default(jailGate.x), z: t.number().defaul
 const Santa = schema({ enabled: t.boolean().default(false), x: t.number().default(-29), z: t.number().default(8), rotation: t.number().default(0), nextPoint: t.number().default(1), nextDropAt: t.number().default(0) });
 const Present = schema({ id: t.string(), x: t.number(), z: t.number(), droppedAt: t.number(), expiresAt: t.number() });
 const Blast = schema({ id: t.string(), x: t.number(), y: t.number(), z: t.number(), detonateAt: t.number() });
-const GalleryState = schema({ players: t.map(Player), bolts: t.map(Bolt), train: Train, vehicles: t.map(Vehicle), santa: Santa, presents: t.map(Present), blasts: t.map(Blast), officer: Officer, activities: t.boolean().default(true), patrolBackup: t.map(Officer) });
+const Cycle = schema({ phase: t.string().default("day"), status: t.string().default("off"), roundId: t.string().default(""), revision: t.number().default(0), endsAt: t.number().default(0), remainingMs: t.number().default(0), points: t.number().default(1), cap: t.number().default(10) });
+const CycleTarget = schema({ id: t.string(), kind: t.string(), x: t.number(), z: t.number(), rotation: t.number(), carrier: t.string() });
+const CycleBin = schema({ x: t.number(), z: t.number() });
+const GalleryState = schema({ players: t.map(Player), bolts: t.map(Bolt), train: Train, vehicles: t.map(Vehicle), santa: Santa, presents: t.map(Present), blasts: t.map(Blast), officer: Officer, activities: t.boolean().default(true), patrolBackup: t.map(Officer), cycle: Cycle, cycleTargets: t.map(CycleTarget), cycleBins: t.map(CycleBin) });
 const cannotAct = (player) => player.knocked || player.jailedUntil > 0;
 const idleVehicleInput = { throttle: 0, turn: 0, lift: 0 };
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
@@ -111,6 +115,9 @@ class ClassroomGallery extends Room {
   santaLastTick = 0;
   santaSettings = { fuseSeconds: 5, respawnSeconds: 10 };
   vehicleBounds = { minZ: -35 };
+  cycleLayout = { count: 0, minZ: -35, route: [], props: [] };
+  lastCycleTick = 0;
+  cycleReadPending = false;
 
   async onAuth(_client, options) {
     if (typeof options.classroomId !== "string") throw new ServerError(4001, "Classroom is required");
@@ -136,6 +143,7 @@ class ClassroomGallery extends Room {
       ["shop-buy", "shop-result", (client, message) => this.purchase(client, message)],
       ["ride-start", "vehicle-result", (client, message) => this.startRide(client, message)],
       ["teleport", "teleport-result", (client) => this.teleport(client)],
+      ["cycle-command", "cycle-result", (client, message) => this.cycleCommand(client, message)],
     ]) {
       this.onMessage(command, (client, message) => {
         void this.worldAction(client, command, result, () => handle(client, message));
@@ -143,6 +151,7 @@ class ClassroomGallery extends Room {
     }
     this.onMessage("santa-toggle", (client, message) => { void this.toggleSanta(client, message).catch(() => client.send("santa-result", { ok: false, message: "เปลี่ยนกิจกรรมซานต้าไม่ได้" })); });
     this.onMessage("open-present", (client, message) => { void this.openPresent(client, message).catch(() => client.send("present-result", { ok: false, message: "เปิดของขวัญไม่ได้ กรุณาลองอีกครั้ง" })); });
+    this.onMessage("cycle-drop", (client) => { this.worldCycle.drop(client.sessionId); });
     this.onMessage("refresh-avatar", (client) => { void this.refreshAvatar(client).catch(() => {}); });
     this.onMessage("train-start", (client, message) => { void this.startTrain(client, message).catch(() => client.send("train-result", { ok: false, message: "เริ่มรถไฟไม่ได้" })); });
     this.onMessage("train-board", (client, message) => { void this.boardTrain(client, message).catch(() => client.send("train-result", { ok: false, message: "ขึ้นรถไฟไม่ได้" })); });
@@ -156,6 +165,9 @@ class ClassroomGallery extends Room {
     this.state.train = new Train();
     this.state.santa = new Santa();
     this.state.officer = new Officer();
+    this.state.cycle = new Cycle();
+    this.worldCycle = new WorldCycle(this.state.cycle, this.state.cycleTargets, () => new CycleTarget());
+    this.syncCycleBins();
     Object.assign(this.state.santa, santaPath[0]);
     this.state.santa.nextPoint = 1;
     this.state.santa.nextDropAt = 0;
@@ -197,8 +209,81 @@ class ClassroomGallery extends Room {
         if (auth && !(await stillAllowed(auth).catch(() => false))) client.leave(4003, "Classroom access expired");
       }
     }, 15000);
-    this.combatTimer = setInterval(() => { this.updateCombat(); this.updateTrain(); this.updateVehicles(); this.updateSanta(); this.updatePatrol(); }, 50);
+    this.combatTimer = setInterval(() => { this.updateCycle(); this.updateCombat(); this.updateTrain(); this.updateVehicles(); this.updateSanta(); this.updatePatrol(); }, 50);
     this.trainSettingsTimer = setInterval(() => { void this.refreshTrainConfiguration().catch(() => {}); void this.refreshSantaSettings().catch(() => {}); void this.refreshPatrolSettings().catch(() => {}); }, 5000);
+  }
+
+  async refreshCycleSettings() {
+    const { rows: [settings] } = await pool.query(`SELECT day_seconds AS "daySeconds", night_seconds AS "nightSeconds",
+      cleanup_points AS "cleanupPoints", zombie_points AS "zombiePoints", cleanup_cap AS "cleanupCap", zombie_cap AS "zombieCap"
+      FROM classroom.gallery_worlds WHERE classroom_id=$1`, [this.classroomId]);
+    if (!settings) throw new Error("Classroom unavailable");
+    this.worldCycle.settings = settings;
+  }
+
+  async cycleCommand(client, message) {
+    const auth = this.members.get(client.sessionId);
+    const reply = (ok, text) => client.send("cycle-result", { ok, message: text });
+    const action = message?.action;
+    if (auth?.role !== "teacher" || !["day", "night", "pause", "resume", "stop"].includes(action) || !(await stillAllowed(auth))) {
+      return reply(false, "เฉพาะครูประจำห้องเท่านั้นที่ควบคุมกิจกรรมได้");
+    }
+    if (action === "day" || action === "night") await this.refreshCycleSettings();
+    if (this.members.get(client.sessionId) !== auth || message.revision !== this.state.cycle.revision) return reply(false, "กิจกรรมเปลี่ยนแล้ว กรุณาลองใหม่");
+    if (this.state.santa.enabled && action !== "stop") return reply(false, "กรุณาหยุดกิจกรรมซานต้าก่อน");
+    if (!this.worldCycle.command(action, Date.now())) return reply(false, "ทำรายการไม่ได้ในสถานะปัจจุบัน");
+    if (action === "day" || action === "night" || action === "stop") this.syncCycleBins();
+    reply(true, "เปลี่ยนสถานะกิจกรรมแล้ว");
+  }
+
+  syncCycleBins() {
+    this.worldCycle.bins = activityBins(this.cycleLayout);
+    this.state.cycleBins.clear();
+    if (this.state.cycle.phase !== "day" || this.state.cycle.status === "off") return;
+    for (const { id, x, z } of this.worldCycle.bins) {
+      const bin = new CycleBin(); Object.assign(bin, { x, z }); this.state.cycleBins.set(id, bin);
+    }
+  }
+
+  updateCycle() {
+    const now = Date.now();
+    if (now - this.lastCycleTick < 100 || this.state.cycle.status === "off") return;
+    const { endsAt, phase, revision, status } = this.state.cycle;
+    if (status === "running" && now >= endsAt) {
+      if (this.cycleReadPending) return;
+      this.cycleReadPending = true;
+      void this.refreshCycleSettings().catch(() => {}).finally(() => {
+        if (this.state.cycle.revision === revision) {
+          this.worldCycle.begin(phase === "day" ? "night" : "day", Date.now());
+          this.syncCycleBins();
+        }
+        this.cycleReadPending = false;
+      });
+      return;
+    }
+    this.lastCycleTick = now;
+    this.worldCycle.tick(now, this.state.players, this.cycleLayout,
+      (id, player) => this.knockAvatar(id, player, now, "zombie"),
+      (id, reward) => this.creditCycle(id, reward), (id) => this.jumpAltitude(id, now));
+  }
+
+  creditCycle(sessionId, reward) {
+    const auth = this.members.get(sessionId);
+    if (auth?.role !== "student") return;
+    const send = (value) => {
+      if (this.members.get(sessionId) === auth) this.clients.find((client) => client.sessionId === sessionId)?.send("cycle-reward", value);
+    };
+    // Retry the same target ID after a transient connection failure, including an ambiguous commit.
+    void (async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { send({ ...await awardActivity(pool, auth, reward), roundId: reward.roundId }); return; }
+        catch (error) {
+          if (attempt === 2 || !/^(08|40|57P|ECONN|ETIMEDOUT)/.test(error?.code ?? "")) break;
+          await new Promise((resolve) => setTimeout(resolve, (attempt+1)*300));
+        }
+      }
+      send({ roundId: reward.roundId, message: "บันทึกแต้มไม่สำเร็จ" });
+    })();
   }
 
   async refreshPatrolSettings() {
@@ -226,6 +311,9 @@ class ClassroomGallery extends Room {
     }
     if (message.enabled === this.state.santa.enabled) {
       client.send("santa-result", { ok: true, enabled: this.state.santa.enabled, message: this.state.santa.enabled ? "กิจกรรมซานต้ากำลังทำงานอยู่แล้ว" : "กิจกรรมซานต้าหยุดอยู่แล้ว" }); return;
+    }
+    if (message.enabled && this.state.cycle.status !== "off") {
+      return client.send("santa-result", { ok: false, message: "กรุณาหยุดกิจกรรมกลางวันและกลางคืนก่อน" });
     }
     if (message.enabled) {
       Object.assign(this.state.santa, santaPath[0], { enabled: true, nextDropAt: now + presentDropMs });
@@ -317,7 +405,12 @@ class ClassroomGallery extends Room {
     const auth = this.members.get(client.sessionId);
     if (auth?.role !== "student" || !(await stillAllowed(auth))) return;
     const wallet = await readWallet(pool, auth);
-    if (this.members.get(client.sessionId) === auth) client.send("wallet", { ok: true, wallet });
+    if (this.members.get(client.sessionId) !== auth) return;
+    client.send("wallet", { ok: true, wallet });
+    const roundId = this.state.cycle.roundId;
+    if (!roundId) return;
+    const earned = await activityPoints(pool, auth.accountId, roundId);
+    if (this.members.get(client.sessionId) === auth) client.send("cycle-progress", { roundId, earned });
   }
 
   async openShop(client) {
@@ -358,6 +451,7 @@ class ClassroomGallery extends Room {
   }
 
   resetPosition(sessionId, player, x, z, rotation) {
+    this.worldCycle?.drop(sessionId);
     const ground = player.vehicleId ? { x, z } : clearGround(this.props, { x, z });
     Object.assign(player, { ...ground, rotation, jump: 0, movementEpoch: player.movementEpoch + 1 });
     this.jumpStarts.delete(sessionId);
@@ -491,6 +585,8 @@ class ClassroomGallery extends Room {
     this.trainRoute = config.route;
     this.vehicleBounds.minZ = Math.min(-25, ...config.route.map((point) => point.z)) - 10;
     this.props = studentSpaceCollision(config.roster.length);
+    this.cycleLayout = { count: config.roster.length, minZ: this.vehicleBounds.minZ, route: this.trainRoute, props: this.props };
+    this.syncCycleBins();
     for (const [id, player] of this.state.players) {
       if (player.vehicleId || player.trainSeat >= 0) continue;
       const minZ = Math.min(-2000, this.vehicleBounds.minZ - 90);
@@ -896,6 +992,7 @@ class ClassroomGallery extends Room {
 
   knockAvatar(sessionId, player, now, cause, cooldownMs) {
     if (player.jailedUntil || !knockPlayer(player, now, cause, cooldownMs)) return false;
+    this.worldCycle.drop(sessionId);
     if (player.trainSeat >= 0) {
       this.trainSeats.delete(sessionId);
       player.trainSeat = -1;
@@ -917,6 +1014,7 @@ class ClassroomGallery extends Room {
     if (this.usedShotIds.size > 4096) this.usedShotIds.delete(this.usedShotIds.values().next().value);
     this.castTimes.set(auth.accountId,now);
     const epoch = player.movementEpoch;
+    const roundId = this.state.cycle.status === "running" ? this.state.cycle.roundId : "";
     let origin;
     const eligible = () => {
       if (this.members.get(client.sessionId) !== auth || cannotAct(player) || player.vehicleId ||
@@ -933,7 +1031,7 @@ class ClassroomGallery extends Room {
     } else if (!(await stillAllowed(auth)) || !eligible()) { client.send("cast-result", { ok: false }); return; }
     const bolt = new Bolt();
     Object.assign(bolt, origin, { id: aim.shotId });
-    const details={...aim,x:bolt.x,y:bolt.y,z:bolt.z,travelled:0,accountId:auth.accountId,role:auth.role};
+    const details={...aim,x:bolt.x,y:bolt.y,z:bolt.z,travelled:0,accountId:auth.accountId,role:auth.role,sessionId:client.sessionId,roundId};
     this.state.bolts.set(bolt.id,bolt); this.boltDetails.set(bolt.id,details);
     client.send("cast-result",{ok:true, spells});
   }
@@ -965,13 +1063,21 @@ class ClassroomGallery extends Room {
         const fraction=playerHitFraction(from,to,player,jump + altitude);
         if (fraction!==null && fraction<nearest) { nearest=fraction; hit={sessionId,player,x:from.x+(to.x-from.x)*fraction,y:from.y+(to.y-from.y)*fraction,z:from.z+(to.z-from.z)*fraction}; }
       }
-      if (hit) {
+      const caster = this.state.players.get(details.sessionId);
+      const eventHit = details.role === "student" && caster && !cannotAct(caster) && !caster.vehicleId && caster.trainSeat < 0
+        ? this.worldCycle.firstHit(from, to, details.roundId, details.sessionId, nearest, now) : null;
+      if (eventHit) {
+        const reward = this.worldCycle.hit(eventHit.target, details.sessionId);
+        if (reward) this.creditCycle(details.sessionId, reward);
+        const t = eventHit.fraction;
+        this.broadcast("wand-impact", { id, x: from.x+(to.x-from.x)*t, y: from.y+(to.y-from.y)*t, z: from.z+(to.z-from.z)*t });
+      } else if (hit) {
         if (this.knockAvatar(hit.sessionId, hit.player, now, "wand")) {
           if (details.role === "student") this.recordWanted(details.accountId, now);
           this.broadcast("wand-impact",{id,x:hit.x,y:hit.y,z:hit.z});
         }
       }
-      if (hit || expired) { this.state.bolts.delete(id); this.boltDetails.delete(id); }
+      if (eventHit || hit || expired) { this.state.bolts.delete(id); this.boltDetails.delete(id); }
     }
   }
 
@@ -1001,6 +1107,7 @@ class ClassroomGallery extends Room {
 
   onLeave(client) {
     const auth=this.members.get(client.sessionId), player=this.state.players.get(client.sessionId);
+    this.worldCycle.drop(client.sessionId);
     if (player?.vehicleId) this.releaseVehicle(this.state.vehicles.get(player.vehicleId));
     if (auth && player && (player.knocked || player.protectedUntil > Date.now())) {
       this.lifeStates.set(auth.accountId, {
@@ -1030,7 +1137,7 @@ class ClassroomGallery extends Room {
 
 const gameServer = new Server({
   express: (app) => {
-    app.get("/__gallery_protocol", (_request, response) => response.type("text").send("team-exhibition-v1"));
+    app.get("/__gallery_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("world-cycle-v1"));
     app.get("/__live_activity_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("live-activity-v5"));
   },
 });

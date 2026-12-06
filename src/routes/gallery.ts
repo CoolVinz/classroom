@@ -11,6 +11,15 @@ import { defaultPatrolSettings, type PatrolSettings } from "../../gallery-server
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const galleryVoteLimit = 10;
+const cycleSchema = t.Object({
+  daySeconds: t.Integer({ minimum: 60, maximum: 900 }),
+  nightSeconds: t.Integer({ minimum: 60, maximum: 900 }),
+  cleanupPoints: t.Integer({ minimum: 1, maximum: 5 }),
+  zombiePoints: t.Integer({ minimum: 1, maximum: 5 }),
+  cleanupCap: t.Integer({ minimum: 1, maximum: 50 }),
+  zombieCap: t.Integer({ minimum: 1, maximum: 50 }),
+});
+type CycleSettings = typeof cycleSchema.static;
 const galleryVoteReward = 2;
 const galleryVotePointLimit = galleryVoteLimit * galleryVoteReward;
 const defaultAppearance = { skinColor: "#f3c8a6", hairColor: "#3e2d27", shirtColor: "#4f9b86", trousersColor: "#435875", hairStyle: "short", hatStyle: "none", glassesStyle: "none", shoeStyle: "sneakers", hatColor: "#b84d4d", glassesColor: "#302721", shoeColor: "#303a4a" };
@@ -174,10 +183,13 @@ export const galleryRoutes = new Elysia({ prefix: "/api" })
     await ensureBlocks(params.classroomId);
     const offset = Math.max(0, Math.min(100000, Math.trunc(Number(query.offset) || 0)));
     return sql.begin("isolation level repeatable read read only", async (tx) => {
-      const [world] = await tx<{ enabled: boolean; classroomName: string; fuseSeconds: number; respawnSeconds: number; wand: number; license: number; patrol: PatrolSettings; requested: string | null; displayed: string | null }[]>`
+      const [world] = await tx<{ enabled: boolean; classroomName: string; fuseSeconds: number; respawnSeconds: number; wand: number; license: number; patrol: PatrolSettings; cycle: CycleSettings; requested: string | null; displayed: string | null }[]>`
         SELECT w.enabled, c.name AS "classroomName", w.santa_bomb_fuse_seconds AS "fuseSeconds", w.santa_respawn_seconds AS "respawnSeconds",
           w.exhibition_assignment_id AS requested, w.displayed_assignment_id AS displayed,
           w.wand_price AS wand, w.license_price AS license,
+          json_build_object('daySeconds', w.day_seconds, 'nightSeconds', w.night_seconds,
+            'cleanupPoints', w.cleanup_points, 'zombiePoints', w.zombie_points,
+            'cleanupCap', w.cleanup_cap, 'zombieCap', w.zombie_cap) AS cycle,
           json_build_object('car', w.patrol_car_hits, 'bike', w.patrol_bike_hits, 'helicopter', w.patrol_helicopter_hits,
             'broom', w.patrol_broom_hits, 'baseSeconds', w.jail_base_seconds, 'extraSeconds', w.jail_extra_seconds, 'maxSeconds', w.jail_max_seconds,
             'helicopterFuelSeconds', w.helicopter_fuel_seconds, 'broomFuelSeconds', w.broom_fuel_seconds) AS patrol
@@ -207,7 +219,7 @@ export const galleryRoutes = new Elysia({ prefix: "/api" })
           FROM classroom.gallery_layout(${params.classroomId}, NULL) WHERE student_number IS NOT NULL` : [],
         tx<{ mode: "auto" | "manual"; intervalSeconds: number; startStudentId: string | null; stationWaitSeconds: Record<string, number> }[]>`SELECT w.train_mode AS mode, w.train_interval_seconds AS "intervalSeconds", s.id AS "startStudentId", w.train_station_wait_seconds AS "stationWaitSeconds" FROM classroom.gallery_worlds w LEFT JOIN classroom.students s ON s.id=w.train_start_student_id AND s.classroom_id=w.classroom_id AND s.archived_at IS NULL AND s.student_number IS NOT NULL WHERE w.classroom_id=${params.classroomId}`,
       ]);
-      return { classroomId: params.classroomId, classroomName: world.classroomName, enabled: world.enabled, blocks, models: modelPage.slice(0, limit), nextOffset: modelPage.length > limit ? offset + limit : null, teacher: Boolean(teacher), viewerStudentId, exhibition: { requested: world.requested, displayed: world.displayed, options }, trainStudents, train: { mode: train?.mode ?? "auto", intervalSeconds: train?.intervalSeconds ?? 120, startStudentId: train?.startStudentId ?? null, stationWaitSeconds: train?.stationWaitSeconds ?? {} }, santa: { fuseSeconds: world.fuseSeconds, respawnSeconds: world.respawnSeconds }, shop: { wand: world.wand, license: world.license }, patrol: world.patrol };
+      return { classroomId: params.classroomId, classroomName: world.classroomName, enabled: world.enabled, blocks, models: modelPage.slice(0, limit), nextOffset: modelPage.length > limit ? offset + limit : null, teacher: Boolean(teacher), viewerStudentId, exhibition: { requested: world.requested, displayed: world.displayed, options }, trainStudents, train: { mode: train?.mode ?? "auto", intervalSeconds: train?.intervalSeconds ?? 120, startStudentId: train?.startStudentId ?? null, stationWaitSeconds: train?.stationWaitSeconds ?? {} }, santa: { fuseSeconds: world.fuseSeconds, respawnSeconds: world.respawnSeconds }, shop: { wand: world.wand, license: world.license }, patrol: world.patrol, cycle: world.cycle };
     });
   })
   .put("/classrooms/:classroomId/gallery/exhibition", async ({ params, body, request }) => {
@@ -297,6 +309,16 @@ export const galleryRoutes = new Elysia({ prefix: "/api" })
     helicopterFuelSeconds: t.Optional(t.Integer({ minimum: 5, maximum: 180 })),
     broomFuelSeconds: t.Optional(t.Integer({ minimum: 5, maximum: 180 })),
   }) })
+  .put("/classrooms/:classroomId/gallery/cycle", async ({ params, body, request }) => {
+    checkRequestOrigin(request);
+    await ownedClass(await requireActor(request), params.classroomId);
+    await sql`INSERT INTO classroom.gallery_worlds (classroom_id, day_seconds, night_seconds, cleanup_points, zombie_points, cleanup_cap, zombie_cap)
+      VALUES (${params.classroomId},${body.daySeconds},${body.nightSeconds},${body.cleanupPoints},${body.zombiePoints},${body.cleanupCap},${body.zombieCap})
+      ON CONFLICT (classroom_id) DO UPDATE SET day_seconds=EXCLUDED.day_seconds, night_seconds=EXCLUDED.night_seconds,
+        cleanup_points=EXCLUDED.cleanup_points, zombie_points=EXCLUDED.zombie_points,
+        cleanup_cap=EXCLUDED.cleanup_cap, zombie_cap=EXCLUDED.zombie_cap, updated_at=NOW()`;
+    return body;
+  }, { body: cycleSchema })
   .put("/classrooms/:classroomId/gallery/santa", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);

@@ -23,6 +23,8 @@ import { createActivityLandmarks, itemNames, shopItems, type ShopPrices, type Wa
 import { rankWanted, type PatrolSettings } from "../../gallery-server/src/patrol.mjs";
 import { createGalleryJail, MostWanted, PatrolSettingsForm, type OfficerView, type WantedEntry } from "./gallery-patrol";
 
+import { createCycleVisuals, CycleHud, CycleSettingsPanel, type CycleAction, type CycleSettings, type CycleView } from "./gallery-cycle";
+
 type User = { role: "owner" | "teacher" | "student"; displayName: string };
 type GalleryModel = { id: string; spaceId: string; studentId: string; displayName: string; studentNumber: number | null; assignmentId: string; assignmentTitle: string; originalName: string; mediaType: string; materialAvailable: boolean; createdAt: string; hidden: boolean; likes: number; likedByMe: boolean };
 type VoteSummary = { limit: number; blockTotals: { spaceId?: string; studentId?: string; votes: number }[]; usage: { assignmentId: string; assignmentTitle: string; used: number }[]; myVotes: { fileId: string; assignmentId: string; assignmentTitle: string; originalName: string; displayName: string; studentNumber: number | null; hidden: boolean; unavailable: boolean }[] };
@@ -30,7 +32,7 @@ type TrainSettings = { mode: "auto" | "manual"; intervalSeconds: 60 | 120; start
 type TrainView = Omit<TrainSettings, "stationWaitSeconds"> & { active: boolean; x: number; z: number; rotation: number; phase: "waiting" | "boarding" | "moving" | "dwell"; stopId: string; nextStopId: string; departureAt: number; arrivalAt: number; seats: number; revision: number; layoutRoster: string; exhibitionAssignmentId?: string };
 type SantaSettings = { fuseSeconds: number; respawnSeconds: number };
 type Space = { spaceId: string; displayName: string; studentNumber: number | null; layoutIndex: number };
-type Manifest = { enabled: boolean; classroomId: string; classroomName: string; blocks: Space[]; models: GalleryModel[]; nextOffset: number | null; teacher: boolean; viewerStudentId: string | null; exhibition: { requested: string | null; displayed: string | null; options: { id: string; title: string }[] }; trainStudents: { id: string; displayName: string; studentNumber: number }[]; train: TrainSettings; santa: SantaSettings; shop: ShopPrices; patrol?: PatrolSettings };
+type Manifest = { enabled: boolean; classroomId: string; classroomName: string; blocks: Space[]; models: GalleryModel[]; nextOffset: number | null; teacher: boolean; viewerStudentId: string | null; exhibition: { requested: string | null; displayed: string | null; options: { id: string; title: string }[] }; trainStudents: { id: string; displayName: string; studentNumber: number }[]; train: TrainSettings; santa: SantaSettings; shop: ShopPrices; patrol?: PatrolSettings; cycle?: CycleSettings };
 type ModelAdjustment = { yaw: number; tilt: number; size: number };
 const initialModelAdjustment: ModelAdjustment = { yaw: 0, tilt: 0, size: 100 };
 const pageSize = 40;
@@ -93,6 +95,10 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const [trainAction, setTrainAction] = useState<"board" | "leave" | null>(null);
   const [trainForm, setTrainForm] = useState<TrainSettings>({ mode: "auto", intervalSeconds: 120, startStudentId: null });
   const [trainMessage, setTrainMessage] = useState("");
+  const [cycle, setCycle] = useState<CycleView | null>(null);
+  const [cycleProgress, setCycleProgress] = useState({ roundId: "", earned: 0 });
+  const [cycleMessage, setCycleMessage] = useState("");
+  const [holdingLitter, setHoldingLitter] = useState(false);
   const [santaMessage, setSantaMessage] = useState("");
   const [santaForm, setSantaForm] = useState<SantaSettings>({ fuseSeconds: 5, respawnSeconds: 10 });
   const lastSavedSantaSettings = useRef<SantaSettings | null>(null);
@@ -243,7 +249,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   useEffect(() => {
     lastSavedTrainSettings.current = null; lastSavedSantaSettings.current = null; setTrainView(null); setTrainSeat(-1); setDisplayPages({});
     setSantaActive(false); setNearestPresent(""); setGiftMessage(""); setSantaForm({ fuseSeconds: 5, respawnSeconds: 10 });
-    setWanted(null); setActiveMenu(null);
+    setWanted(null); setActiveMenu(null); setCycle(null); setHoldingLitter(false); setCycleProgress({ roundId: "", earned: 0 }); setCycleMessage("");
     window.clearTimeout(activityTimeout.current);
     setWallet(null); setShopPrices(null); setQuote(null); setActivityPanel(""); setActivity(""); setActivityMessage(""); setActivityPending(false);
     setVotePending(false); setVoteNotice(null); setSelected(null); setPreview(null); setExhibitionDraft(null);
@@ -311,7 +317,18 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     renderer.toneMappingExposure = 1.12;
     const scene = new THREE.Scene(); scene.background = new THREE.Color("#d9eee5");
     scene.fog = new THREE.Fog("#d9eee5", 65, 190);
-    scene.add(new THREE.HemisphereLight(0xf1fff2, 0x58735f, 2.1));
+    const ambient = new THREE.HemisphereLight(0xf1fff2, 0x58735f, 2.1);
+    scene.add(ambient);
+    const cycleVisuals = createCycleVisuals(scene);
+    let currentCycle: CycleView | null = null;
+    function lightWorld(night: boolean) {
+      (scene.background as THREE.Color).setHex(night ? 0x273b59 : 0xd9eee5);
+      scene.fog?.color.copy(scene.background as THREE.Color);
+      ambient.color.setHex(night ? 0xbacdea : 0xf1fff2);
+      ambient.intensity = night ? 1.45 : 2.1;
+      sun.color.setHex(night ? 0xaac8ff : 0xffefd1); sun.intensity = night ? 1.1 : 2.3;
+      fill.intensity = night ? 0.65 : 0.85;
+    }
     const sun = new THREE.DirectionalLight(0xffefd1, 2.3); sun.position.set(-16, 32, 20); scene.add(sun);
     const fill = new THREE.DirectionalLight(0xc4e8df, 0.85); fill.position.set(18, 12, -24); scene.add(fill);
     let groundDepth = Math.max(2120, Math.ceil(manifest.blocks.length / 4) * 17 + 220);
@@ -710,6 +727,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         knockedRef.current || drivingRef.current || (!teacher && trainSeatRef.current >= 0)) return null;
       aimBodies.length = 0;
       for (const [id, avatar] of avatarMeshes) if (id !== room.sessionId && avatar.userData.role === "student" && avatar.userData.character) aimBodies.push(avatar.userData.character);
+      if (!teacher && currentCycle?.status === "running") cycleVisuals.addAimTargets(aimBodies);
       aimOrigin.set(local.x + Math.sin(local.rotation) * 0.45, 1.45, local.z + Math.cos(local.rotation) * 0.45);
       return wandAim(raycaster, camera, aimPoint.current, aimOrigin, aimBodies);
     };
@@ -785,6 +803,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       for (const id of loadedModels.keys()) evictModel(id);
       cancelAnimationFrame(frame); window.clearTimeout(cooldownTimer); castReadyAt.current = 0; setCastReady(true); setAimValid(false); fireWandRef.current = () => {}; modelAbort.abort(); activeModelLoad?.controller.abort(); room?.leave(); roomRef.current = null; onBlur(); observer.disconnect();
       scene.traverse((object) => { const mesh = object as THREE.Mesh; mesh.geometry?.dispose?.(); const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []; materials.forEach((material) => material.dispose()); });
+      cycleVisuals.dispose();
       renderer.dispose(); renderer.forceContextLoss(); textures.forEach((texture) => texture.dispose()); avatarMeshes.clear(); boltMeshes.current.clear(); effectMeshes.current = [];
       drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null);
       setActivity("");
@@ -812,6 +831,17 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         if (!teacher) setActivityMessage(message); else if (!ok) setError(message);
       });
       room.onMessage("wallet", ({ wallet }: { wallet?: Wallet }) => { if (wallet) setWallet(wallet); });
+      room.onMessage("cycle-result", ({ message }: { message: string }) => setCycleMessage(message));
+      function syncCycleProgress(roundId: string, earned: number) {
+        if (currentCycle?.roundId !== roundId) return;
+        setCycleProgress((prior) => ({ roundId, earned: prior.roundId === roundId ? Math.max(earned, prior.earned) : earned }));
+      }
+      room.onMessage("cycle-progress", ({ roundId, earned }: { roundId: string; earned: number }) => syncCycleProgress(roundId, earned));
+      room.onMessage("cycle-reward", ({ roundId, earned, wallet, points, message }: { roundId: string; earned?: number; wallet?: Wallet; points?: number; message?: string }) => {
+        if (wallet) setWallet(wallet);
+        if (typeof earned === "number") syncCycleProgress(roundId, earned);
+        setGiftMessage(message ?? (points ? `ได้รับ ${points} แต้มโลกเสมือน` : "ถึงจำนวนแต้มสูงสุดสำหรับรอบนี้แล้ว"));
+      });
       room.onMessage("license-used", () => setWallet((prior) => prior && { ...prior, license: false }));
       room.onMessage("shop-result", ({ ok, wallet, prices, message }: { ok: boolean; wallet?: Wallet; prices?: ShopPrices; message?: string }) => {
         window.clearTimeout(activityTimeout.current); setActivityPending(false);
@@ -869,6 +899,19 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       room.onStateChange((state: any) => {
         if (!alive) return;
         landmarks.visible = state.activities === true;
+        if (state.cycle && state.cycleTargets && state.cycleBins) {
+          const wire = state.cycle as CycleView;
+          if (currentCycle?.revision !== wire.revision) {
+            if (currentCycle?.phase !== wire.phase) lightWorld(wire.phase === "night");
+            currentCycle = {
+              phase: wire.phase, status: wire.status, roundId: wire.roundId, revision: wire.revision,
+              endsAt: wire.endsAt, remainingMs: wire.remainingMs, points: wire.points, cap: wire.cap,
+            };
+            setCycle(currentCycle);
+          }
+          const holding = cycleVisuals.sync(wire, state.cycleTargets, state.cycleBins, room.sessionId);
+          setHoldingLitter((prior) => prior === holding ? prior : holding);
+        }
         collisionEnabled = Boolean(state.patrolBackup);
         if (state.officer) {
           jail.visible = true;
@@ -1214,7 +1257,10 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         viewedPivot.scale.setScalar(view.size / 100);
         appliedAdjustment = view;
       }
-      if (!previewRef.current) renderer.render(scene, camera);
+      if (!previewRef.current) {
+        cycleVisuals.render(time, dt, avatarMeshes);
+        renderer.render(scene, camera);
+      }
     };
     const onVisibilityChange = () => {
       onBlur();
@@ -1349,6 +1395,17 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const saved = await api<ShopPrices>(apiPath(classroomId, "/shop"), { method: "PUT", body: JSON.stringify(prices) });
     setManifest((current) => current?.classroomId === classroomId ? { ...current, shop: saved } : current);
   }
+  function commandCycle(action: CycleAction) {
+    if (!roomRef.current?.connection?.isOpen || !cycle) return;
+    setCycleMessage("");
+    roomRef.current.send("cycle-command", { action, revision: cycle.revision });
+  }
+
+  async function saveCycleSettings(settings: CycleSettings) {
+    const saved = await api<CycleSettings>(apiPath(classroomId, "/cycle"), { method: "PUT", body: JSON.stringify(settings) });
+    setManifest((current) => current?.classroomId === classroomId ? { ...current, cycle: saved } : current);
+  }
+
   async function savePatrolSettings(settings: PatrolSettings) {
     const patrol = await api<PatrolSettings>(apiPath(classroomId, "/patrol"), { method: "PUT", body: JSON.stringify(settings) });
     setManifest((current) => current?.classroomId === classroomId ? { ...current, patrol } : current);
@@ -1585,6 +1642,8 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           </button>)}
           {vehicleMessage && <small role="status">{vehicleMessage}</small>}
         </section>}
+        {cycle && manifest?.cycle && <CycleSettingsPanel key={classroomId} cycle={cycle} settings={manifest.cycle}
+          command={commandCycle} message={cycleMessage} save={saveCycleSettings} />}
         {manifest?.patrol && <PatrolSettingsForm key={`patrol-${classroomId}`} settings={manifest.patrol} save={savePatrolSettings} />}
         {manifest?.shop && <ShopPriceForm key={classroomId} prices={manifest.shop} save={saveShopPrices} />}
         <section className="gallery-management"><strong>🎅 ซานต้าตัวแสบ</strong><p>{santaActive ? "กำลังกวาดตาดูทางเดิน · ของขวัญใหม่ทุก 8 วินาที" : "กิจกรรมปิดอยู่"}</p><div className="gallery-management-actions"><button className="button button-quiet" onClick={santaCommand}>{santaActive ? "หยุดกิจกรรมและเก็บของขวัญ" : "เริ่มกิจกรรมคริสต์มาส"}</button></div><div className="gallery-access-mode"><label>นับถอยหลังก่อนระเบิด (วินาที)<input type="number" min={1} max={15} step={1} value={santaForm.fuseSeconds} onChange={(event) => setSantaForm({ ...santaForm, fuseSeconds: Number(event.target.value) })} /></label><label>เวลาคูลดาวน์ก่อนเกิดใหม่ (วินาที)<input type="number" min={3} max={60} step={1} value={santaForm.respawnSeconds} onChange={(event) => setSantaForm({ ...santaForm, respawnSeconds: Number(event.target.value) })} /></label><button className="button button-quiet" disabled={loading || !Number.isInteger(santaForm.fuseSeconds) || santaForm.fuseSeconds < 1 || santaForm.fuseSeconds > 15 || !Number.isInteger(santaForm.respawnSeconds) || santaForm.respawnSeconds < 3 || santaForm.respawnSeconds > 60} onClick={() => void saveSantaSettings()}>บันทึกการตั้งค่าระเบิด</button></div><small>นับถอยหลังปรับได้ 1–15 วินาที · คูลดาวน์เกิดใหม่ 3–60 วินาที</small>{santaMessage && <small role="status">{santaMessage}</small>}</section>
@@ -1649,6 +1708,11 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         <p className="gallery-aim-hint">เลื่อนเมาส์หรือแตะเพื่อเล็ง · ลากเพื่อหมุนกล้อง · กด F หรือปุ่มยิง{!aimValid && <span>จุดนี้ยิงไม่ได้ — เลือกจุดเล็งใหม่</span>}</p>
         <button className="gallery-fire button button-primary" disabled={!castReady || !aimValid || knockSeconds > 0} onClick={() => fireWandRef.current()}>{castReady ? "ยิงเวทมนตร์ · F" : "กำลังชาร์จ…"}{!teacher && wallet && ` · ${wallet.spells} คาถา`}</button>
       </>}
+      {cycle && cycle.status !== "off" && !menuOpen && !customizerOpen && !activityPanel && (
+        <CycleHud cycle={cycle} student={!teacher} spells={wallet?.spells ?? 0}
+          earned={cycleProgress.roundId === cycle.roundId ? cycleProgress.earned : 0}
+          holding={holdingLitter && !knockSeconds} drop={() => roomRef.current?.send("cycle-drop")} />
+      )}
       {knockSeconds > 0 ? <div className="gallery-knockdown" role="status">{knockCause === "jail"
         ? `ถูกจับเข้าเรือนจำ · ปล่อยตัวใน ${knockSeconds} วินาที`
         : `${knockMessages[knockCause] ?? "ตัวละครล้ม"} · ฟื้นใน ${knockSeconds} วินาที`}</div>

@@ -33,6 +33,27 @@ export async function readWallet(db, auth) {
   return wallet;
 }
 
+export async function activityPoints(db, accountId, roundId) {
+  const { rows: [row] } = await db.query(`SELECT COALESCE(SUM(points), 0)::int AS earned
+    FROM classroom.gallery_activity_rewards WHERE account_id=$1 AND phase_id=$2`, [accountId, roundId]);
+  return row.earned;
+}
+
+export async function awardActivity(pool, auth, reward) {
+  return withStudentWallet(pool, auth, async (tx) => {
+    const earned = await activityPoints(tx, auth.accountId, reward.roundId);
+    const { rows: [prior] } = await tx.query(`SELECT points FROM classroom.gallery_activity_rewards
+      WHERE target_id=$1 AND account_id=$2 AND phase_id=$3`, [reward.id, auth.accountId, reward.roundId]);
+    if (prior) return { points: prior.points, earned, wallet: await readWallet(tx, auth) };
+    const points = Math.min(reward.points, reward.cap - earned);
+    if (points <= 0) return { points: 0, earned, wallet: await readWallet(tx, auth) };
+    const { rowCount } = await tx.query(`INSERT INTO classroom.gallery_activity_rewards
+      (target_id,phase_id,kind,account_id,classroom_id,points) VALUES($1,$2,$3,$4,$5,$6)
+      ON CONFLICT(target_id) DO NOTHING`, [reward.id, reward.roundId, reward.kind, auth.accountId, auth.classroomId, points]);
+    return { points: rowCount ? points : 0, earned: earned + (rowCount ? points : 0), wallet: await readWallet(tx, auth) };
+  });
+}
+
 export async function readShop(db, classroomId) {
   const { rows: [prices] } = await db.query(`SELECT wand_price AS wand, license_price AS license
     FROM classroom.gallery_worlds WHERE classroom_id=$1`, [classroomId]);
