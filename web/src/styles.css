@@ -336,6 +336,12 @@ body { background: #f3f3ed; }
 .lesson-library-row:focus-within,.assignment-row:hover { background: #f0f6f1; }
 .lesson-block-editor,.quiz-question-editor { border-inline-start: 3px solid #668176; }
 .panel .panel-heading.compact { border-bottom: 1px solid var(--line); margin-bottom: 12px; }
+.assessment-score-field { display: grid; gap: 5px; min-width: 0; }
+.assessment-score-stepper { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 6px; }
+.assessment-score-stepper .button { min-height: 44px; min-width: 0; padding: 0; }
+.assessment-score-stepper input[type=number] { appearance: textfield; min-width: 0; height: 44px; }
+.assessment-score-stepper input::-webkit-inner-spin-button,
+.assessment-score-stepper input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 @media(max-width:700px) {
   .sidebar .sidebar-bottom { display: block; position: absolute; right: 12px; top: 8px; padding: 0; border: 0; }
   .sidebar-bottom .profile > :is(.profile-copy,.avatar) { display: none; }

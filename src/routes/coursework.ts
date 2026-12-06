@@ -1,4 +1,5 @@
 import { wioLabIds } from "../wio-labs";
+import { hasTwoDecimalPlaces, totalAssignmentScore } from "../assignment-score";
 import { Elysia, t } from "elysia";
 import type postgres from "postgres";
 import { createHash, randomUUID } from "node:crypto";
@@ -33,10 +34,6 @@ async function ownedAssignment(classroomId: string, assignmentId: string, ownerI
 const importRow = t.Object({ studentCode: t.String({ minLength: 1, maxLength: 50 }), studentNumber: t.Optional(t.Nullable(t.Integer({ minimum: 1, maximum: 2147483647 }))), displayName: t.Optional(t.String({ minLength: 1, maxLength: 120 })), email: t.Optional(t.String({ maxLength: 254 })) });
 const maximumScore = t.Number({ minimum: 0.01, maximum: 9999999999.99 });
 
-function hasTwoDecimalPlaces(value: number) {
-  return Number.isFinite(value) && Math.round(value * 100) === value * 100;
-}
-
 type RubricCriterion = { name: string; maxPoints: number };
 function normalizeRubric(value: RubricCriterion[] | null | undefined, maxScore: number) {
   if (value == null) return null;
@@ -46,8 +43,7 @@ function normalizeRubric(value: RubricCriterion[] | null | undefined, maxScore: 
       new Set(rubric.map((criterion) => criterion.name.toLocaleLowerCase())).size !== rubric.length) {
     throw new HttpError(422, "ตรวจชื่อเกณฑ์และคะแนนเต็มของแต่ละข้อ");
   }
-  const total = rubric.reduce((sum, criterion) => sum + criterion.maxPoints, 0);
-  if (Math.round(total * 100) !== Math.round(maxScore * 100)) throw new HttpError(422, "ผลรวมคะแนนเกณฑ์ต้องเท่ากับคะแนนเต็มของงาน");
+  if (totalAssignmentScore(rubric.map((criterion) => criterion.maxPoints)) !== maxScore) throw new HttpError(422, "ผลรวมคะแนนเกณฑ์ต้องเท่ากับคะแนนเต็มของงาน");
   return rubric;
 }
 
@@ -334,6 +330,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
   .put("/classrooms/:classroomId/assignments/:assignmentId/students/:studentId/assessment", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
+    if (!hasTwoDecimalPlaces(body.score)) throw new HttpError(422, "คะแนนต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
     const revision = await sql.begin(async (tx) => {
       const [assignment] = await tx<{ maxScore: number; rubric: RubricCriterion[] | null }[]>`
         SELECT a.max_score AS "maxScore", a.rubric FROM classroom.assignments a
@@ -350,10 +347,9 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
           throw new HttpError(422, "กรอกคะแนนทุกเกณฑ์ให้ถูกต้อง");
         }
         criterionScores = body.criterionScores;
-        score = criterionScores.reduce((sum, value) => sum + value, 0);
-        if (Math.round(score * 100) !== Math.round(body.score * 100)) throw new HttpError(422, "ผลรวมคะแนนเกณฑ์ไม่ตรงกับคะแนนรวม");
+        score = totalAssignmentScore(criterionScores);
+        if (score !== body.score) throw new HttpError(422, "ผลรวมคะแนนเกณฑ์ไม่ตรงกับคะแนนรวม");
       } else if (body.criterionScores?.length) throw new HttpError(422, "งานนี้ไม่มีเกณฑ์คะแนน");
-      if (!hasTwoDecimalPlaces(score)) throw new HttpError(422, "คะแนนต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
       if (score > assignment.maxScore) throw new HttpError(422, "คะแนนต้องไม่เกินคะแนนเต็ม");
       const [student] = await tx`SELECT id FROM classroom.students WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId}`;
       if (!student) throw new HttpError(404, "ไม่พบนักเรียนนี้");

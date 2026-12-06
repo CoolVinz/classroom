@@ -12,6 +12,8 @@ Students see active assignments and attached worksheets for their classrooms, pl
 
 Each assignment has an editable maximum score (default 100). Scores allow zero and two decimal places; the maximum cannot be lowered below any saved score. Editing a draft does not change the previously published result. Saving records the file UUIDs reviewed; later uploads remain unreviewed until the teacher saves again.
 
+Ungraded work opens at full marks in the teacher's review form. Use **−1** or **+1** to adjust the score or an individual rubric criterion, or type a score with up to two decimal places. Select **บันทึกฉบับร่าง** to save the displayed score.
+
 Teachers may set an optional due date. It is a classroom-local calendar date in Asia/Bangkok; work submitted after the end of that date is accepted and labeled late. **Duplicate assignment** copies its instructions, score limit, rubric, due date, lab/checklist settings, and teacher worksheet files into a new assignment; it does not copy student work or assessments.
 
 An optional rubric contains 1–20 named criteria whose positive point values must sum to the assignment maximum. The teacher assigns a score per criterion; the server computes the total. Criteria lock after assessment starts. Individually published criterion scores are visible to that student; the bulk-publish workflow includes the same breakdown. Existing assessment privacy and review rules still apply.

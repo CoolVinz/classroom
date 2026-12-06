@@ -1641,7 +1641,7 @@ describe("student submission API", () => {
         method: "PUT", headers: { ...teacherHeaders, "content-type": "application/json" }, body: JSON.stringify(body),
       }));
       expect((await assessmentRequest({ score: 8.5, feedback: "stale", revision: 1, reviewedFileIds: [] })).status).toBe(409);
-      const firstDraft = await assessmentRequest({ score: 8.5, feedback: "โมเดลเรียบร้อย", revision: 0, reviewedFileIds: [uploaded.id, uploadedModel.id] });
+      const firstDraft = await assessmentRequest({ score: 8.29, feedback: "โมเดลเรียบร้อย", revision: 0, reviewedFileIds: [uploaded.id, uploadedModel.id] });
       expect(firstDraft.status).toBe(200);
       expect(await firstDraft.json()).toMatchObject({ revision: 1 });
       expect((await assessmentRequest({ score: 101, feedback: "", revision: 1, reviewedFileIds: [uploaded.id, uploadedModel.id] })).status).toBe(422);
@@ -1659,7 +1659,7 @@ describe("student submission API", () => {
       expect((await publish(0)).status).toBe(409);
       expect((await publish(1)).status).toBe(200);
       const publishedView = await app.handle(new Request("http://localhost/api/student/assignments", { headers: studentHeaders }));
-      expect((await publishedView.json() as { assignmentId: string; publishedScore: number | string | null; publishedMaxScore: number | string | null; publishedFeedback: string | null }[]).find((item) => item.assignmentId === assignmentA)).toMatchObject({ publishedScore: "8.50", publishedMaxScore: "100.00", publishedFeedback: "โมเดลเรียบร้อย" });
+      expect((await publishedView.json() as { assignmentId: string; publishedScore: number | string | null; publishedMaxScore: number | string | null; publishedFeedback: string | null }[]).find((item) => item.assignmentId === assignmentA)).toMatchObject({ publishedScore: "8.29", publishedMaxScore: "100.00", publishedFeedback: "โมเดลเรียบร้อย" });
       const laterSubmissionForm = new FormData();
       laterSubmissionForm.set("file", new File(["%PDF-1.7\nsecond draft"], "second.pdf", { type: "application/pdf" }));
       const laterSubmissionResponse = await app.handle(new Request(`http://localhost/api/student/classrooms/${roomA}/assignments/${assignmentA}/files`, { method: "POST", headers: studentHeaders, body: laterSubmissionForm }));
@@ -2120,13 +2120,14 @@ describe("student submission API", () => {
         { score, criterionScores, feedback: "เกณฑ์คะแนน", revision, reviewedFileIds: [] },
       );
       expect((await learningRequest(`${rubricPath}/students/${studentA}/assessment`, "PUT", teacherHeaders, { score: 8, criterionScores: [3, 4], feedback: "ผิด", revision: 0, reviewedFileIds: [] })).status).toBe(422);
-      expect((await assess(studentA, 7, [3, 4])).status).toBe(200);
+      expect((await assess(studentA, 0.301, [0.1, 0.2])).status).toBe(422);
+      expect((await assess(studentA, 0.3, [0.1, 0.2])).status).toBe(200);
       const rubricAssessments = await learningRequest(`${rubricPath}/assessments`);
       expect(await rubricAssessments.json()).toMatchObject({ rubric: [{ name: "ขั้นตอน", maxPoints: 4 }, { name: "ผลลัพธ์", maxPoints: 6 }] });
       expect((await learningRequest(rubricPath, "PATCH", teacherHeaders, { rubric: [{ name: "Changed", maxPoints: 10 }], maxScore: 10 })).status).toBe(409);
       expect((await learningRequest(`${rubricPath}/students/${studentA}/assessment/publish`, "POST", teacherHeaders, { revision: 1 })).status).toBe(200);
       const studentPublishedRubric = (await studentAssignmentList()).find((assignment) => assignment.assignmentId === rubricAssignment.id) as unknown as { publishedRubric: { name: string }[]; publishedCriterionScores: number[] };
-      expect(studentPublishedRubric).toMatchObject({ publishedRubric: [{ name: "ขั้นตอน" }, { name: "ผลลัพธ์" }], publishedCriterionScores: [3, 4] });
+      expect(studentPublishedRubric).toMatchObject({ publishedScore: "0.30", publishedRubric: [{ name: "ขั้นตอน" }, { name: "ผลลัพธ์" }], publishedCriterionScores: [0.1, 0.2] });
       expect((await assess(studentB, 9, [4, 5])).status).toBe(200);
       const rubricPreview = await (await learningRequest(`${rubricPath}/assessments/publish-preview`)).json() as { token: string; counts: { ready: number } };
       expect(rubricPreview.counts.ready).toBe(1);
