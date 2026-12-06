@@ -46,6 +46,22 @@ async function studentClass(accountId: string, classroomId: string) {
   }
   return member.studentId;
 }
+async function galleryModelContent(request: Request, { classroomId, fileId }: { classroomId: string; fileId: string }) {
+  const teacher = await readActor(request);
+  const student = teacher ? null : await readStudentActor(request);
+  if (teacher) await ownedClass(teacher, classroomId);
+  else if (student) await studentClass(student.id, classroomId);
+  else throw new HttpError(401, "กรุณาเข้าสู่ระบบอีกครั้ง");
+  const [row] = await sql<{ storageName: string; originalName: string }[]>`SELECT f.storage_name AS "storageName", f.original_name AS "originalName"
+    FROM classroom.gallery_display_models f WHERE f.id=${fileId} AND f.classroom_id=${classroomId} AND (${teacher !== null} OR NOT f.hidden)`;
+  if (!row) throw new HttpError(404, "ไม่พบโมเดลนี้");
+  const path = await storedFilePath(row.storageName);
+  const type = ({"stl":"model/stl","obj":"model/obj","glb":"model/gltf-binary","gltf":"model/gltf+json"} as Record<string,string>)[row.originalName.split(".").pop()!.toLowerCase()];
+  return new Response(request.method === "HEAD" ? null : Bun.file(path), { headers: {
+    "content-type": type, "content-disposition": "inline; filename*=UTF-8''" + encodeURIComponent(row.originalName),
+    "cache-control": "private, no-store", "x-content-type-options": "nosniff",
+  } });
+}
 async function ensureBlocks(classroomId: string) {
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtextextended(${classroomId}, 14019))`;
@@ -336,17 +352,13 @@ export const galleryRoutes = new Elysia({ prefix: "/api" })
     await sql`INSERT INTO classroom.gallery_tickets(token_hash,classroom_id,actor_kind,account_id,student_id,session_hash,expires_at) VALUES(${hash(token)},${params.classroomId},${teacher ? "teacher" : "student"},${actorId},${studentId},${sessionHash},NOW()+INTERVAL '60 seconds')`;
     return { ticket: token, url: process.env.GALLERY_WS_URL ?? "" };
   })
-  .get("/classrooms/:classroomId/gallery/files/:fileId/content", async ({ params, request }) => {
-    const teacher = await readActor(request);
-    const student = teacher ? null : await readStudentActor(request);
-    if (teacher) await ownedClass(teacher, params.classroomId);
-    else if (student) await studentClass(student.id, params.classroomId);
-    else throw new HttpError(401, "กรุณาเข้าสู่ระบบอีกครั้ง");
-    const [row] = await sql<{ storageName: string; originalName: string }[]>`SELECT f.storage_name AS "storageName", f.original_name AS "originalName"
-      FROM classroom.gallery_display_models f WHERE f.id=${params.fileId} AND f.classroom_id=${params.classroomId} AND (${teacher !== null} OR NOT f.hidden)`;
-    if (!row) throw new HttpError(404, "ไม่พบโมเดลนี้");
-    const path = await storedFilePath(row.storageName);
-    return new Response(Bun.file(path), { headers: { "content-type": ({"stl":"model/stl","obj":"model/obj","glb":"model/gltf-binary","gltf":"model/gltf+json"} as Record<string,string>)[row.originalName.split(".").pop()!.toLowerCase()], "content-disposition": "inline; filename*=UTF-8''" + encodeURIComponent(row.originalName), "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
+  .get("/classrooms/:classroomId/gallery/files/:fileId/content", ({ params, request }) => galleryModelContent(request, params))
+  .head("/classrooms/:classroomId/gallery/files/:fileId/content", async ({ params, request }) => {
+    try { return await galleryModelContent(request, params); }
+    catch (error) {
+      if (error instanceof HttpError) return new Response(null, { status: error.status, headers: { "cache-control": "private, no-store" } });
+      throw error;
+    }
   })
   .get("/classrooms/:classroomId/gallery/files/:fileId/material", async ({ params, request }) => {
     const teacher = await readActor(request); const student = teacher ? null : await readStudentActor(request);

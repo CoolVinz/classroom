@@ -4,7 +4,8 @@ import { Client } from "@colyseus/sdk";
 import { api } from "./api";
 import { StudentAttendance } from "./StudentAttendance";
 import ModelPreview from "./ModelPreview";
-import { loadModel, createModelObject, disposeModelObject } from "./model-view";
+import { loadModel, createModelObject, disposeModelObject, type ResidentModel } from "./model-view";
+import { prioritizeExhibits, type ExhibitCost } from "./gallery-model-budget";
 import { galleryFileUrl, galleryTicketRequest } from "./gallery-api";
 import { galleryModelIdForHit } from "./gallery-picking";
 import { animateAvatarCharacter, avatarHipHeight, avatarNameLabelY, createAvatarCharacter, defaultAvatarAppearance, disposeAvatarCharacter, type AvatarAppearance } from "./gallery-avatar";
@@ -76,7 +77,11 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const selectedRef = useRef(selected);
   const [adjustment, setAdjustment] = useState(initialModelAdjustment);
   const adjustmentRef = useRef(adjustment);
-  const [preview, setPreview] = useState<GalleryModel | null>(null);
+  const [preview, setPreview] = useState<(GalleryModel & { resident?: ResidentModel }) | null>(null);
+  const previewRef = useRef(preview);
+  previewRef.current = preview;
+  const residentModels = useRef(new Map<string, ResidentModel>());
+  const [catalogPage, setCatalogPage] = useState(0);
   const [exhibitionDraft, setExhibitionDraft] = useState<string | null>(null);
   const loadRequest = useRef(0);
   const [error, setError] = useState("");
@@ -175,6 +180,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const onFullscreenChange = () => { if (!document.fullscreenElement) { setImmersive(false); unlockGalleryOrientation(); } };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (previewRef.current) { setPreview(null); return; }
       if (activeMenu) {
         setActiveMenu(null);
         menuButtons.current[activeMenu]?.focus({ preventScroll: true });
@@ -266,7 +272,14 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     if (!current || current.hidden || current.spaceId !== selected.spaceId) { setSelected(null); setPreview(null); }
     else if (current !== selected) setSelected(current);
   }, [models, selected]);
-  useEffect(() => { setDisplayPages({}); }, [manifest?.exhibition.displayed]);
+  useEffect(() => {
+    setPreview((current) => current && !models.some((model) => model.id === current.id && !model.hidden && model.spaceId === current.spaceId) ? null : current);
+  }, [models]);
+  useEffect(() => { setDisplayPages({}); setCatalogPage(0); }, [classroomId, manifest?.exhibition.displayed]);
+
+  function openPreview(model: GalleryModel) {
+    setPreview({ ...model, resident: residentModels.current.get(model.id) });
+  }
   const loadGalleryAccess = useCallback(async () => {
     setGalleryAccess(await api<GalleryAccess>(apiPath(classroomId, "/access")));
   }, [classroomId]);
@@ -360,10 +373,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const blockGroups = new Map<string, THREE.Group>();
     const blockLabels = new Map<string, { mesh: THREE.Mesh; text: string; votes: number }>();
     const spaceModels = new Map<string, GalleryModel[]>();
+    const modelItems = new Map<string, GalleryModel>();
     const groupSpaceModels = () => {
       spaceModels.clear();
+      modelItems.clear();
       for (const item of modelsRef.current) {
         if (item.hidden) continue;
+        modelItems.set(item.id, item);
         const group = spaceModels.get(item.spaceId) ?? [];
         group.push(item);
         spaceModels.set(item.spaceId, group);
@@ -588,6 +604,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         });
       }
       for (const [id, exhibit] of modelMeshes) if (!visible.has(id)) {
+        if (previewRef.current?.resident && previewRef.current.id === id) setPreview(null);
         evictModel(id);
         if (activeModelLoad?.id === id) activeModelLoad.controller.abort();
         removeModelVoteBadge(id); scene.remove(exhibit); modelMeshes.delete(id);
@@ -628,6 +645,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (captured !== null && canvas.hasPointerCapture(captured)) canvas.releasePointerCapture(captured);
     };
     const keys = new Set<string>(); const keyDown = (event: KeyboardEvent) => {
+      if (previewRef.current) return;
       const key = event.key.toLowerCase();
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (!customizerOpenRef.current && key === "f" && wandRef.current && !target?.matches("input, textarea, select") && !target?.isContentEditable) { event.preventDefault(); fireWandRef.current(); return; }
@@ -706,47 +724,53 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     let syncedManifest = manifestRef.current, syncedModels = modelsRef.current, syncedPages = displayPagesRef.current, syncedVotes = voteSummaryRef.current;
     let viewedPivot: THREE.Group | undefined, appliedAdjustment = initialModelAdjustment;
     const modelAbort = new AbortController();
-    const loadedModels = new Map<string, { object: THREE.Group; pivot: THREE.Group; triangles: number; textureBytes: number }>();
-    const deferredModels = new Map<string, number>();
-    let residentTextureBytes = 0;
-    let residentTriangles = 0, activeModelLoad: { id: string; controller: AbortController } | null = null, lastModelScan = 0;
+    const loadedModels = new Map<string, ResidentModel & { pivot: THREE.Group }>();
+    const costs = new Map<string, ExhibitCost>();
+    const failedModels = new Set<string>();
+    let activeModelLoad: { id: string; controller: AbortController } | null = null, lastModelScan = -Infinity;
     const evictModel = (id: string) => {
       const loaded = loadedModels.get(id); if (!loaded) return;
       loaded.pivot.removeFromParent(); disposeModelObject(loaded.object);
-      residentTextureBytes -= loaded.textureBytes;
-      residentTriangles -= loaded.triangles; loadedModels.delete(id);
-      if (alive && selectedRef.current?.id === id) { setSelected(null); setPreview(null); }
+      loadedModels.delete(id); residentModels.current.delete(id);
     };
     groupSpaceModels(); syncExhibits(); syncVoteVisuals();
+    const wantedModels = () => prioritizeExhibits(Array.from(modelMeshes, ([id, exhibit]) => ({
+      id, distance: failedModels.has(id) ? Infinity : Math.hypot(exhibit.position.x - local.x, exhibit.position.z - local.z),
+      resident: loadedModels.has(id), cost: costs.get(id),
+    })));
     const updateNearbyModels = () => {
-      const candidates = [...spaceModels.entries()].flatMap(([spaceId, owned]) => {
-        const block = blockMap.get(spaceId);
-        if (!block) return [];
-        return slotModels(spaceId, owned).map((item) => {
-        const position = blockPosition(block.layoutIndex);
-        return { item, distance: Math.hypot(position.x - local.x, position.z - local.z) };
-        });
-      });
-      const desired = new Set(candidates.filter((candidate) => candidate.distance < 62).map((candidate) => candidate.item.id));
+      if (previewRef.current || document.hidden) { activeModelLoad?.controller.abort(); return; }
+      const desired = wantedModels();
       for (const id of loadedModels.keys()) if (!desired.has(id)) evictModel(id);
       if (activeModelLoad && !desired.has(activeModelLoad.id)) activeModelLoad.controller.abort();
-      if (activeModelLoad || document.hidden) return;
-      const next = candidates.filter((candidate) => candidate.distance < 50 && !loadedModels.has(candidate.item.id) && deferredModels.get(candidate.item.id) !== residentTriangles).sort((a, b) => a.distance - b.distance)[0];
-      if (!next) return;
-      const controller = new AbortController(); activeModelLoad = { id: next.item.id, controller };
-      void loadModel(next.item, galleryFileUrl(classroomId, next.item.id, "content"), controller.signal,
-        next.item.materialAvailable ? galleryFileUrl(classroomId, next.item.id, "material") : undefined).then((parsed) => {
-        if (controller.signal.aborted || !alive || !desired.has(next.item.id)) return;
-        if (residentTriangles + parsed.triangles > 1_000_000 || residentTextureBytes + (parsed.textureBytes ?? 0) > 128 * 1024 * 1024) { deferredModels.set(next.item.id, residentTriangles); return; }
-        const exhibit = modelMeshes.get(next.item.id); if (!exhibit) return;
+      if (activeModelLoad) return;
+      const id = [...desired].find((candidate) => !loadedModels.has(candidate));
+      const item = id && modelItems.get(id);
+      if (!item) return;
+      const controller = new AbortController(); activeModelLoad = { id: item.id, controller };
+      const timeout = window.setTimeout(() => { failedModels.add(item.id); controller.abort(); }, 30_000);
+      void loadModel(item, galleryFileUrl(classroomId, item.id, "content"), controller.signal,
+        item.materialAvailable ? galleryFileUrl(classroomId, item.id, "material") : undefined).then((parsed) => {
+        if (controller.signal.aborted || !alive || previewRef.current) return;
+        costs.set(item.id, { triangles: parsed.triangles, textureBytes: parsed.textureBytes ?? 0, draws: parsed.draws ?? parsed.parts.length });
+        const wanted = wantedModels();
+        const exhibit = modelMeshes.get(item.id);
+        if (!exhibit || !wanted.has(item.id)) return;
+        for (const resident of loadedModels.keys()) if (!wanted.has(resident)) evictModel(resident);
         const object = createModelObject(parsed);
-        const bounds = new THREE.Box3().setFromObject(object), center = bounds.getCenter(new THREE.Vector3()), radius = Math.max(bounds.getBoundingSphere(new THREE.Sphere()).radius, 0.1);
+        const bounds = new THREE.Box3().setFromObject(object);
+        const radius = Math.max(bounds.getBoundingSphere(new THREE.Sphere()).radius, 0.1);
+        if (bounds.isEmpty() || !Number.isFinite(radius)) { disposeModelObject(object); failedModels.add(item.id); return; }
+        const center = bounds.getCenter(new THREE.Vector3());
         object.scale.setScalar(1.2 / radius); object.position.copy(center).multiplyScalar(-1.2 / radius);
         const pivot = new THREE.Group(); pivot.position.y = 0.25; pivot.add(object); exhibit.add(pivot);
-        modelRoots.set(object, next.item.id); loadedModels.set(next.item.id, { object, pivot, triangles: parsed.triangles, textureBytes: parsed.textureBytes ?? 0 });
-        residentTriangles += parsed.triangles; residentTextureBytes += parsed.textureBytes ?? 0; deferredModels.delete(next.item.id);
-      }).catch(() => { if (!controller.signal.aborted) deferredModels.set(next.item.id, residentTriangles); })
-        .finally(() => { if (activeModelLoad?.controller === controller) activeModelLoad = null; });
+        const loaded = { object, pivot, triangles: parsed.triangles };
+        modelRoots.set(object, item.id); loadedModels.set(item.id, loaded); residentModels.current.set(item.id, loaded);
+      }).catch(() => { if (!controller.signal.aborted) failedModels.add(item.id); })
+        .finally(() => {
+          window.clearTimeout(timeout);
+          if (activeModelLoad?.controller === controller) { activeModelLoad = null; lastModelScan = -Infinity; }
+        });
     };
     const client = new Client(config);
     let lastTrainUi = 0, lastTrainActionScan = 0, lastVehicleSend = 0;
@@ -774,7 +798,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (!alive) { void room.leave(); return; }
       roomRef.current = room;
       setError("");
-      room.onLeave((code: number) => { if (alive) { drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null); setActivity(""); if (code === 4403) { setEnabled(false); setManifest(null); setError("ครูหยุดโลกเสมือนสำหรับนักเรียนแล้ว"); return; } if (code === 4003 && !teacher) { initialized = false; setOnline(0); setError("สิทธิ์เข้าโลกเปลี่ยนแล้ว กรุณาตรวจสอบงานล่าสุดหรือรอครูอนุมัติในหน้าห้องเรียน"); return; } initialized = false; setOnline(0); setError("การเชื่อมต่อโลกเสมือนสิ้นสุด กรุณาออกแล้วเข้าใหม่"); } });
+      room.onLeave((code: number) => { if (alive) { setPreview(null); drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null); setActivity(""); if (code === 4403) { setEnabled(false); setManifest(null); setError("ครูหยุดโลกเสมือนสำหรับนักเรียนแล้ว"); return; } if (code === 4003 && !teacher) { initialized = false; setOnline(0); setEnabled(false); setManifest(null); setError("สิทธิ์เข้าโลกเปลี่ยนแล้ว กรุณาตรวจสอบงานล่าสุดหรือรอครูอนุมัติในหน้าห้องเรียน"); return; } initialized = false; setOnline(0); setError("การเชื่อมต่อโลกเสมือนสิ้นสุด กรุณาออกแล้วเข้าใหม่"); } });
       room.onMessage("gallery-refresh", () => { void load().catch((reason) => setError(reason instanceof Error ? reason.message : "โหลดผลงานใหม่ไม่สำเร็จ")); });
       room.onMessage("cast-result", ({ ok, spells }: { ok: boolean; spells?: number }) => {
         if (typeof spells === "number") setWallet((prior) => prior && { ...prior, spells });
@@ -1068,15 +1092,15 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           (effect.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(1, left);
         }
       }
-      if (time - lastModelScan > 500) { lastModelScan = time; updateNearbyModels(); }
       if (syncedManifest !== manifestRef.current) { syncedManifest = manifestRef.current; syncBlocks(); syncExhibits(); syncVoteVisuals(); }
       if (syncedModels !== modelsRef.current || syncedPages !== displayPagesRef.current) { syncedModels = modelsRef.current; syncedPages = displayPagesRef.current; groupSpaceModels(); syncExhibits(); syncVoteVisuals(); }
       if (syncedVotes !== voteSummaryRef.current) { syncedVotes = voteSummaryRef.current; syncVoteVisuals(); }
+      if (time - lastModelScan >= 250) { lastModelScan = time; updateNearbyModels(); }
       const forward = Number(keys.has("w") || keys.has("arrowup") || touchRef.current.z < -0.15) - Number(keys.has("s") || keys.has("arrowdown") || touchRef.current.z > 0.15);
       const side = Number(keys.has("d") || keys.has("arrowright") || touchRef.current.x > 0.15) - Number(keys.has("a") || keys.has("arrowleft") || touchRef.current.x < -0.15);
       const bufferedTrain = interpolateTrain(trainSamples, time);
       if (bufferedTrain) { trainTarget.x = bufferedTrain.x; trainTarget.z = bufferedTrain.z; trainTarget.rotation = bufferedTrain.rotation; }
-      const active = initialized && room?.connection?.isOpen && !menuOpenRef.current && !customizerOpenRef.current && !activityPanelRef.current && !document.hidden && !landscapeRequiredRef.current && (touchDevice || document.hasFocus()) && !knockedRef.current && trainSeatRef.current < 0;
+      const active = initialized && room?.connection?.isOpen && !previewRef.current && !menuOpenRef.current && !customizerOpenRef.current && !activityPanelRef.current && !document.hidden && !landscapeRequiredRef.current && (touchDevice || document.hasFocus()) && !knockedRef.current && trainSeatRef.current < 0;
       if (!active) onBlur();
       const ownVehicle = drivingRef.current ? vehicleMeshes.get(drivingRef.current) : undefined;
       const walking = active && !drivingRef.current;
@@ -1190,7 +1214,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         viewedPivot.scale.setScalar(view.size / 100);
         appliedAdjustment = view;
       }
-      renderer.render(scene, camera);
+      if (!previewRef.current) renderer.render(scene, camera);
     };
     const onVisibilityChange = () => {
       onBlur();
@@ -1410,6 +1434,9 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   }
   const selectedVoteUsed = selected ? voteSummary?.usage.find((item) => item.assignmentId === selected.assignmentId)?.used ?? 0 : 0;
   const selectedVotesRemaining = voteSummary ? Math.max(0, voteSummary.limit - selectedVoteUsed) : 10;
+  const catalog = models.filter((item) => !item.hidden);
+  const lastCatalogPage = Math.max(0, Math.ceil(catalog.length / pageSize) - 1);
+  const currentCatalogPage = Math.min(catalogPage, lastCatalogPage);
   function toggleFullscreen() {
     setImmersive(true);
     if (!document.fullscreenElement) void enterGalleryFullscreen();
@@ -1453,7 +1480,20 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
             <button className="text-button" disabled={votePending} onClick={() => void toggleVote(vote.fileId, true)}>ยกเลิก</button>
           </div>) : <small>{voteSummary ? "ยังไม่ได้โหวต · ยกเลิกโหวตแล้วจะได้สิทธิ์คืน" : "กำลังโหลดโหวต…"}</small>}
         </section>}
-        {manifest?.nextOffset != null && <button className="button button-quiet" onClick={() => { void load(manifest.nextOffset!).catch(() => load()).catch((reason) => setError(reason instanceof Error ? reason.message : "โหลดผลงานเพิ่มไม่สำเร็จ")); }}>โหลดผลงานเพิ่ม</button>}
+        {manifest && <details className="gallery-management">
+          <summary>รายการผลงาน 3 มิติ</summary>
+          {catalog.slice(currentCatalogPage * pageSize, (currentCatalogPage + 1) * pageSize).map((item) => <div key={item.id} className="gallery-vote-entry">
+            <span><strong>{item.originalName}</strong><small>{item.displayName} · {item.assignmentTitle}</small></span>
+            <button className="text-button" onClick={() => openPreview(item)}>เปิดดูโมเดล</button>
+          </div>)}
+          {!catalog.length && <p>ยังไม่มีผลงานสำหรับจัดแสดง</p>}
+          {lastCatalogPage > 0 && <div className="gallery-display-pages">
+            <button className="text-button" disabled={currentCatalogPage === 0} onClick={() => setCatalogPage(currentCatalogPage - 1)}>ก่อนหน้า</button>
+            <span>{currentCatalogPage + 1} / {lastCatalogPage + 1}</span>
+            <button className="text-button" disabled={currentCatalogPage === lastCatalogPage} onClick={() => setCatalogPage(currentCatalogPage + 1)}>ถัดไป</button>
+          </div>}
+          {manifest.nextOffset != null && <button className="button button-quiet" onClick={() => { void load(manifest.nextOffset!).catch(() => load()).catch((reason) => setError(reason instanceof Error ? reason.message : "โหลดผลงานเพิ่มไม่สำเร็จ")); }}>โหลดผลงานเพิ่ม</button>}
+        </details>}
         {teacher && models.some((item) => item.hidden) && <aside className="gallery-hidden-tray"><strong>ผลงานที่ซ่อน</strong>{models.filter((item) => item.hidden).map((item) => <div key={item.id}><span>{item.displayName} · {item.originalName}</span><button className="text-button" onClick={() => void setHidden(item)}>แสดง</button></div>)}</aside>}
         {logout && <button className="button button-quiet" onClick={logout}>ออกจากระบบ</button>}
         {error && <div className="notice" role="alert">{error}</div>}{!config && <p className="gallery-service-note">ยังไม่ได้ตั้งค่า Colyseus ใน Coolify</p>}
@@ -1664,11 +1704,11 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           {voteNotice?.fileId === selected.id && <p className="muted" role="status">{voteNotice.text}</p>}
         </>}
         {teacher && <button className="button button-quiet" onClick={() => void setHidden(selected)}>ซ่อนผลงาน</button>}
-        <button className="button button-primary" onClick={() => setPreview(selected)}>เปิดดูโมเดล</button>
+        <button className="button button-primary" onClick={() => openPreview(selected)}>เปิดดูโมเดล</button>
       </aside>}
       {customizerOpen && <CharacterCustomizer appearance={draftAppearance} onChange={setDraftAppearance} onCancel={() => setCustomizerOpen(false)} onSave={() => void saveAppearance()} saving={loading} error={error} />}
     </section>
-    {preview && <ModelPreview file={preview} contentPath={galleryFileUrl(classroomId, preview.id, "content")} materialPath={preview.materialAvailable ? galleryFileUrl(classroomId, preview.id, "material") : undefined} close={() => setPreview(null)} />}
+    {preview && <ModelPreview key={preview.id} file={preview} resident={preview.resident} contentPath={galleryFileUrl(classroomId, preview.id, "content")} materialPath={preview.materialAvailable ? galleryFileUrl(classroomId, preview.id, "material") : undefined} close={() => setPreview(null)} />}
   </>;
 }
 

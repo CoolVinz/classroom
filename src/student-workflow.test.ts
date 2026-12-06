@@ -1541,11 +1541,19 @@ describe("student submission API", () => {
       const worldContent = `http://localhost/api/classrooms/${roomA}/gallery/files/${glbFile.id}/content`;
       const glbRead = await app.handle(new Request(worldContent, { headers: studentHeaders }));
       expect(glbRead.status).toBe(200); expect(new Uint8Array(await glbRead.arrayBuffer())).toEqual(new Uint8Array(glbBytes));
+      const glbHead = (headers?: HeadersInit) => app.handle(new Request(worldContent, { method: "HEAD", headers }));
+      const glbAccess = await glbHead(studentHeaders);
+      expect(glbAccess.status).toBe(200); expect(await glbAccess.text()).toBe("");
+      expect(glbAccess.headers.get("cache-control")).toBe("private, no-store");
+      expect((await glbHead()).status).toBe(401);
       await sql`UPDATE classroom.gallery_worlds SET enabled=false WHERE classroom_id=${roomA}`;
       expect((await app.handle(new Request(worldContent, { headers: studentHeaders }))).status).toBe(404);
+      expect((await glbHead(studentHeaders)).status).toBe(404);
+      expect((await glbHead(teacherHeaders)).status).toBe(200);
       expect((await app.handle(new Request(worldContent, { headers: teacherHeaders }))).status).toBe(200);
       expect((await app.handle(new Request(`http://localhost/api/files/${glbFile.id}`, { method: "DELETE", headers: teacherHeaders }))).status).toBe(200);
       expect((await app.handle(new Request(worldContent, { headers: teacherHeaders }))).status).toBe(404);
+      expect((await glbHead(teacherHeaders)).status).toBe(404);
 
       const workingPath = `/api/student/classrooms/${roomA}/assignments/${assignmentA}/working-file`;
       const legacyBlend = Buffer.from("BLENDER-v300");

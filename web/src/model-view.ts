@@ -1,7 +1,8 @@
 import * as THREE from "three";
+import { clone } from "three/addons/utils/SkeletonUtils.js";
 
 export type ModelPart = { positions: Float32Array; normals: Float32Array; indices?: Uint32Array; colors?: Float32Array };
-export type ModelData = { parts: ModelPart[]; triangles: number; scene?: ReturnType<THREE.Object3D["toJSON"]>; textureBytes?: number };
+export type ModelData = { parts: ModelPart[]; triangles: number; scene?: ReturnType<THREE.Object3D["toJSON"]>; textureBytes?: number; draws?: number };
 type WorkerReply = Partial<ModelData> & { error?: string };
 type ModelFile = { id: string; originalName: string };
 
@@ -18,7 +19,7 @@ async function parseModel(file: ModelFile, buffer: ArrayBuffer, signal: AbortSig
     worker.onmessage = ({ data }: MessageEvent<WorkerReply>) => {
       cleanup();
       if (data.error || (!data.parts?.length && !data.scene) || !data.triangles) reject(new Error(data.error ?? "อ่านโมเดลไม่สำเร็จ"));
-      else resolve({ parts: data.parts ?? [], triangles: data.triangles, scene: data.scene, textureBytes: data.textureBytes });
+      else resolve({ parts: data.parts ?? [], triangles: data.triangles, scene: data.scene, textureBytes: data.textureBytes, draws: data.draws });
     };
     worker.onerror = () => { cleanup(); reject(new Error("อ่านโมเดลไม่สำเร็จ")); };
     signal.addEventListener("abort", abort, { once: true });
@@ -27,7 +28,7 @@ async function parseModel(file: ModelFile, buffer: ArrayBuffer, signal: AbortSig
   });
 }
 
-async function readModel(file: ModelFile, contentPath: string, signal: AbortSignal, materialPath?: string): Promise<ModelData> {
+async function readModel(file: ModelFile, contentPath: string, signal: AbortSignal, materialPath: string | undefined, preparing: () => void): Promise<ModelData> {
   const [response, materialResponse] = await Promise.all([
     fetch(contentPath, { credentials: "same-origin", signal }),
     materialPath ? fetch(materialPath, { credentials: "same-origin", signal }).catch(() => null) : Promise.resolve(null),
@@ -37,18 +38,75 @@ async function readModel(file: ModelFile, contentPath: string, signal: AbortSign
     throw new Error(typeof result?.error === "string" ? result.error : "โมเดลนี้ไม่พร้อมแสดงตัวอย่าง");
   }
   const materialText = materialResponse?.ok ? await materialResponse.text() : undefined;
-  return parseModel(file, await response.arrayBuffer(), signal, materialText);
+  const buffer = await response.arrayBuffer();
+  signal.throwIfAborted();
+  preparing();
+  return parseModel(file, buffer, signal, materialText);
 }
 
-export function loadModel(file: ModelFile, contentPath: string, signal: AbortSignal, materialPath?: string) {
-  return readModel(file, contentPath, signal, materialPath);
+type ModelJob = { controller: AbortController; promise: Promise<ModelData>; listeners: Set<() => void>; preparing: boolean };
+const modelJobs = new Map<string, ModelJob>();
+
+export async function loadModel(file: ModelFile, contentPath: string, signal: AbortSignal, materialPath?: string, onPreparing = () => {}) {
+  signal.throwIfAborted();
+  const key = JSON.stringify([file.id, contentPath, materialPath]);
+  let job = modelJobs.get(key);
+  if (!job || job.controller.signal.aborted) {
+    const controller = new AbortController();
+    const created: ModelJob = {
+      controller, preparing: false, listeners: new Set(),
+      promise: readModel(file, contentPath, controller.signal, materialPath, () => {
+        created.preparing = true;
+        created.listeners.forEach((listener) => listener());
+      }),
+    };
+    modelJobs.set(key, job = created);
+    void job.promise.finally(() => { if (modelJobs.get(key) === created) modelJobs.delete(key); }).catch(() => {});
+  }
+  const active = job;
+  const listener = () => onPreparing();
+  active.listeners.add(listener);
+  try {
+    if (active.preparing) listener();
+    return await untilAborted(active.promise, signal);
+  } finally {
+    active.listeners.delete(listener);
+    if (!active.listeners.size && modelJobs.get(key) === active) active.controller.abort();
+  }
 }
 
 export type ThumbnailFile = ModelFile & { mediaType: string; materialAvailable?: boolean };
 let thumbnailQueue: Promise<unknown> = Promise.resolve();
+const foregroundPreviews = new Set<() => void>();
+let previewsOpen = 0;
 
-function enqueueThumbnail<T>(task: (signal: AbortSignal) => Promise<T>, signal: AbortSignal): Promise<T> {
+export function holdBackgroundModels() {
+  previewsOpen++;
+  return () => {
+    if (--previewsOpen === 0) foregroundPreviews.forEach((resume) => resume());
+  };
+}
+
+async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let abort: () => void = () => {};
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    })]);
+  } finally { signal.removeEventListener("abort", abort); }
+}
+
+function enqueueThumbnail<T>(task: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, model: boolean): Promise<T> {
   const next = thumbnailQueue.then(async () => {
+    signal.throwIfAborted();
+    if (model && previewsOpen) {
+      let resume!: () => void;
+      const idle = new Promise<void>((resolve) => { resume = resolve; foregroundPreviews.add(resume); });
+      try { await untilAborted(idle, signal); }
+      finally { foregroundPreviews.delete(resume); }
+    }
     signal.throwIfAborted();
     const controller = new AbortController();
     const abort = () => controller.abort(signal.reason);
@@ -117,7 +175,7 @@ export function createThumbnailFromFile(file: File & { name: string }, mediaType
     if (mediaType.startsWith("image/")) return renderImageBlob(file, activeSignal);
     const model = await parseModel({ id: file.name, originalName: file.name }, await file.arrayBuffer(), activeSignal, materialFile ? await materialFile.text() : undefined);
     return renderModelBlob(model, activeSignal);
-  }, signal);
+  }, signal, mediaType.startsWith("model/"));
 }
 
 export function createThumbnailFromUrl(file: ThumbnailFile, contentPath: string, signal: AbortSignal, materialPath?: string) {
@@ -128,10 +186,10 @@ export function createThumbnailFromUrl(file: ThumbnailFile, contentPath: string,
       const original = new File([await response.blob()], file.originalName, { type: file.mediaType });
       return renderImageBlob(original, activeSignal);
     }
-    const model = await readModel(file, contentPath, activeSignal, materialPath);
+    const model = await loadModel(file, contentPath, activeSignal, materialPath);
     activeSignal.throwIfAborted();
     return renderModelBlob(model, activeSignal);
-  }, signal);
+  }, signal, file.mediaType.startsWith("model/"));
 }
 
 export function disposeModelObject(object: THREE.Object3D) {
@@ -161,19 +219,28 @@ export function createModelObject(model: ModelData): THREE.Group {
   return object;
 }
 
-export function createModelView(model: ModelData) {
+export type ResidentModel = { object: THREE.Group; triangles: number };
+
+export function createModelView(model: ModelData | ResidentModel) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#f7faf8");
   scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8d87, 2));
   const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
   keyLight.position.set(4, 7, 6); scene.add(keyLight);
-  const object = createModelObject(model);
+  const borrowed = "object" in model;
+  const object = borrowed ? clone(model.object) as THREE.Group : createModelObject(model);
   const materials: THREE.MeshStandardMaterial[] = [];
   object.traverse((item) => {
     const mesh = item as THREE.Mesh;
-    if (mesh.material) materials.push(...(Array.isArray(mesh.material) ? mesh.material : [mesh.material]) as THREE.MeshStandardMaterial[]);
+    if (!mesh.material) return;
+    if (borrowed) mesh.material = Array.isArray(mesh.material) ? mesh.material.map((material) => material.clone()) : mesh.material.clone();
+    materials.push(...(Array.isArray(mesh.material) ? mesh.material : [mesh.material]) as THREE.MeshStandardMaterial[]);
   });
-  const dispose = () => { disposeModelObject(object); scene.clear(); };
+  const dispose = () => {
+    if (borrowed) materials.forEach((material) => material.dispose());
+    else disposeModelObject(object);
+    scene.clear();
+  };
   try {
     scene.add(object);
     const bounds = new THREE.Box3().setFromObject(object);

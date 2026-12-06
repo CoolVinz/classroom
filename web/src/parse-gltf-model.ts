@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { inspectGLTF } from "../../src/gltf";
+import { packModelScene } from "./model-scene-transfer";
 
 export async function parseGLTFModel(buffer: ArrayBuffer, binary: boolean) {
   const { json } = inspectGLTF(buffer, binary);
@@ -10,26 +11,27 @@ export async function parseGLTFModel(buffer: ArrayBuffer, binary: boolean) {
     return url;
   });
   const result = await new GLTFLoader(manager).parseAsync(binary ? buffer : JSON.stringify(json), "");
-  let triangles = 0, textureBytes = 0, decodedBytes = 0;
+  let triangles = 0, draws = 0, textureBytes = 0, decodedBytes = 0;
   const textures = new Set<THREE.Texture>();
   const materials = new Set<THREE.Material>();
   const geometries = new Set<THREE.BufferGeometry>();
   result.scene.traverse((object) => {
-    const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh) return;
+    const mesh = object as THREE.Mesh & { isLine?: boolean; isPoints?: boolean; count?: number; isInstancedMesh?: boolean };
+    if (!mesh.isMesh && !mesh.isLine && !mesh.isPoints) return;
     geometries.add(mesh.geometry);
-    triangles += (mesh.geometry.index?.count ?? mesh.geometry.getAttribute("position")?.count ?? 0) / 3;
+    if (mesh.isMesh) triangles += (mesh.geometry.index?.count ?? mesh.geometry.getAttribute("position")?.count ?? 0) / 3 * (mesh.isInstancedMesh ? mesh.count ?? 1 : 1);
+    draws += Array.isArray(mesh.material) ? mesh.geometry.groups.length : 1;
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
       materials.add(material);
       for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
     }
   });
+  const originalImages = new Set([...textures].map((texture) => texture.image as ImageBitmap));
   try {
     if (!triangles || triangles > 500_000) throw new Error("โมเดลต้องมีไม่เกิน 500,000 รูปสามเหลี่ยม");
     const images = new Map<object, { data: Uint8Array; width: number; height: number }>();
-    const originalImages = new Map([...textures].map((texture) => [texture, texture.image as ImageBitmap]));
     for (const texture of textures) {
-      const image = originalImages.get(texture)!;
+      const image = texture.image as ImageBitmap;
       if (!image?.width || !image.height) throw new Error("อ่านภาพในโมเดลไม่สำเร็จ");
       textureBytes += image.width * image.height * 4;
       let pixels = images.get(image);
@@ -40,16 +42,18 @@ export async function parseGLTFModel(buffer: ArrayBuffer, binary: boolean) {
         const context = canvas.getContext("2d");
         if (!context) throw new Error("เบราว์เซอร์นี้ไม่รองรับภาพในโมเดล");
         context.drawImage(image, 0, 0);
-        pixels = { data: new Uint8Array(context.getImageData(0, 0, image.width, image.height).data), width: image.width, height: image.height };
+        pixels = { data: new Uint8Array(context.getImageData(0, 0, image.width, image.height).data.buffer), width: image.width, height: image.height };
         images.set(image, pixels);
       }
-      texture.image = pixels;
+      // Shared texture sources must keep their original bitmap until every source is processed.
     }
-    // Data images serialize without DOM image URLs and preserve material/UV/scene transforms.
-    const scene = result.scene.toJSON();
-    for (const image of images.keys()) (image as ImageBitmap).close?.();
-    return { scene, parts: [], triangles, textureBytes: Math.ceil(textureBytes * 4 / 3) };
+    for (const texture of textures) {
+      const pixels = images.get(texture.image as ImageBitmap);
+      if (pixels) texture.image = pixels;
+    }
+    return { ...packModelScene(result.scene, geometries, textures), parts: [], triangles, draws, textureBytes: Math.ceil(textureBytes * 4 / 3) };
   } finally {
+    for (const bitmap of originalImages) bitmap?.close?.();
     for (const texture of textures) texture.dispose();
     for (const material of materials) material.dispose();
     for (const geometry of geometries) geometry.dispose();

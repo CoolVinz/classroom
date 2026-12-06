@@ -10,7 +10,11 @@ const workerContext = self as unknown as {
 workerContext.onmessage = async (event) => {
   try {
     const { extension, buffer, materialText } = event.data;
-    if (extension === "glb" || extension === "gltf") { workerContext.postMessage(await parseGLTFModel(buffer, extension === "glb")); return; }
+    if (extension === "glb" || extension === "gltf") {
+      const { transfer, ...model } = await parseGLTFModel(buffer, extension === "glb");
+      workerContext.postMessage(model, { transfer });
+      return;
+    }
     const parts: Part[] = [];
     let triangles = 0;
     if (extension === "stl") {

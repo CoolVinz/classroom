@@ -64,3 +64,52 @@ test("model preview surfaces an explanatory file API error", async () => {
     request.mockRestore();
   }
 });
+
+test("an explicit preview can join an in-progress model load and survive thumbnail cancellation", async () => {
+  const previousWorker = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  let worker!: ParserWorker;
+  let started!: () => void;
+  const parsing = new Promise<void>((resolve) => { started = resolve; });
+  class ParserWorker {
+    onmessage?: (event: { data: unknown }) => void;
+    postMessage() { worker = this; started(); }
+    terminate() {}
+  }
+  Object.defineProperty(globalThis, "Worker", { configurable: true, writable: true, value: ParserWorker });
+  const request = spyOn(globalThis, "fetch").mockResolvedValue(new Response("synthetic model"));
+  try {
+    const file = { id: "shared", originalName: "shared.stl" };
+    const background = new AbortController();
+    const first = loadModel(file, "/api/files/shared/content", background.signal).catch((error) => error);
+    await parsing;
+    let prepared = false;
+    const preview = loadModel(file, "/api/files/shared/content", new AbortController().signal, undefined, () => { prepared = true; });
+    background.abort();
+    expect(await first).toMatchObject({ name: "AbortError" });
+    expect(prepared).toBe(true);
+    worker.onmessage?.({ data: { triangles: 1, parts: [{ positions: new Float32Array(9), normals: new Float32Array(9) }] } });
+    expect(await preview).toMatchObject({ triangles: 1 });
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally {
+    request.mockRestore();
+    if (previousWorker) Object.defineProperty(globalThis, "Worker", previousWorker);
+    else Reflect.deleteProperty(globalThis, "Worker");
+  }
+});
+
+test("a resident exhibit preview borrows geometry but owns its wireframe material", () => {
+  const geometry = new THREE.BoxGeometry();
+  const material = new THREE.MeshStandardMaterial();
+  const object = new THREE.Group();
+  object.add(new THREE.Mesh(geometry, material));
+  let disposed = 0;
+  geometry.addEventListener("dispose", () => disposed++);
+  material.addEventListener("dispose", () => disposed++);
+  const view = createModelView({ object, triangles: 12 });
+  expect(view.materials[0]).not.toBe(material);
+  view.materials[0].wireframe = true;
+  expect(material.wireframe).toBe(false);
+  view.dispose();
+  expect(disposed).toBe(0);
+  geometry.dispose(); material.dispose();
+});

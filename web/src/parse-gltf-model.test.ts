@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { parseGLTFModel } from "./parse-gltf-model";
 import { createModelObject, disposeModelObject } from "./model-view";
 import { gltfBytes, syntheticGLB, syntheticGLTF } from "../../src/test-fixtures/gltf";
+import { packModelScene } from "./model-scene-transfer";
 
 const oldProgressEvent = Object.getOwnPropertyDescriptor(globalThis, "ProgressEvent");
 if (!oldProgressEvent) Object.defineProperty(globalThis, "ProgressEvent", { configurable: true, value: class extends Event { constructor(type: string, values: object) { super(type); Object.assign(this, values); } } });
@@ -27,13 +28,26 @@ test("GLB and glTF preserve multiple meshes, transforms and material colors", as
 test("serialized embedded texture data survives reconstruction and disposal", () => {
   const texture = new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1);
   const original = new THREE.Group();
-  original.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial({ map: texture })));
-  const object = createModelObject({ parts: [], triangles: 2, scene: original.toJSON() });
+  const geometry = new THREE.BufferGeometry();
+  const originalVertices = new Float32Array([99, 0, 0, 0, 0.25, 1, 0, 0, 0.5, 0, 1, 0, 0.75, 99]);
+  const interleaved = new THREE.InterleavedBuffer(originalVertices.subarray(1, 13), 4);
+  geometry.setAttribute("position", new THREE.InterleavedBufferAttribute(interleaved, 3, 0));
+  geometry.setAttribute("uv", new THREE.InterleavedBufferAttribute(interleaved, 1, 3));
+  geometry.setIndex([0, 1, 2]);
+  geometry.morphAttributes.position = [new THREE.Float32BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 1], 3)];
+  original.add(new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ map: texture })));
+  const { scene, transfer } = packModelScene(original, new Set([geometry]), new Set([texture]));
+  expect(transfer).toHaveLength(4);
+  const object = createModelObject({ parts: [], triangles: 1, scene: structuredClone(scene, { transfer }) });
   let disposed = 0;
   object.traverse((item) => {
     if (item instanceof THREE.Mesh) {
       const map = (item.material as THREE.MeshStandardMaterial).map!;
       expect((map.image as { width: number }).width).toBe(1);
+      expect((map.image as { data: Uint8Array }).data).toEqual(new Uint8Array([255, 0, 0, 255]));
+      expect(item.geometry.getAttribute("position").getY(2)).toBe(1);
+      expect(item.geometry.getAttribute("uv").getX(1)).toBe(0.5);
+      expect(item.geometry.morphAttributes.position?.[0].getZ(2)).toBe(1);
       map.addEventListener("dispose", () => disposed++);
     }
   });
