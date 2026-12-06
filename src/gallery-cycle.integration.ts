@@ -81,14 +81,20 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
       connected.push(room); await waitFor(() => Boolean(player(room)));
       return room;
     };
-    const host = await join(educator), guest = await join(learner);
+    const host = await join(educator);
     const command = async (room: Room, action: string, revision?: number) => {
       await Bun.sleep(230);
       return send(room, "cycle-command", "cycle-result", { action, revision: revision ?? scene(room).cycle.revision });
     };
-    expect(await command(guest, "night")).toMatchObject({ ok: false });
+    expect(await command(host, "night")).toMatchObject({ ok: true });
+    await waitFor(() => [...scene(host).cycleTargets.values()].some((item: any) => item.kind === "zombie"));
     expect(await command(host, "day")).toMatchObject({ ok: true });
-    await waitFor(() => scene(guest).cycleTargets?.size > 0);
+    await waitFor(() => [...scene(host).cycleTargets.values()].some((item: any) => item.kind === "cleanup"));
+    const previewIds = [...scene(host).cycleTargets.keys()];
+    const guest = await join(learner);
+    expect(await command(guest, "night")).toMatchObject({ ok: false });
+    await waitFor(() => scene(guest).cycleTargets?.size > 0 &&
+      previewIds.every((id) => !scene(guest).cycleTargets.has(id)));
     expect(scene(guest).cycle).toMatchObject({ phase: "day", status: "running", cap: 2, points: 3 });
     const dayId = scene(guest).cycle.roundId;
     expect(await command(host, "night", 0)).toMatchObject({ ok: false });

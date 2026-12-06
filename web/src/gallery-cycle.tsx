@@ -9,8 +9,9 @@ export type CycleView = { phase: "day" | "night"; status: "off" | "running" | "p
 type Point = { x: number; z: number };
 type Target = Point & { kind: "cleanup" | "zombie"; rotation: number; carrier: string };
 
-export function CycleHud({ cycle, student, spells, earned, holding, drop }: {
-  cycle: CycleView; student: boolean; spells: number; earned: number; holding: boolean; drop: () => void;
+export function CycleHud({ cycle, student, spells, earned, holding, targetCount, waitingForStudent, drop }: {
+  cycle: CycleView; student: boolean; spells: number; earned: number; holding: boolean;
+  targetCount: number; waitingForStudent: boolean; drop: () => void;
 }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -22,7 +23,10 @@ export function CycleHud({ cycle, student, spells, earned, holding, drop }: {
   const countdown = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   return <aside className="gallery-cycle-hud" aria-label="กิจกรรมกลางวันและกลางคืน">
     <strong>{cycle.phase === "night" ? "กลางคืน · เอาตัวรอดจากซอมบี้" : "กลางวัน · เก็บขยะ"}</strong>
-    <span>{cycle.status === "paused" ? "พักเวลา · " : ""}{countdown}{student && ` · ${earned}/${cycle.cap} แต้ม · ${spells} คาถา`}</span>
+    <span>{cycle.status === "paused" ? "พักเวลา · " : ""}{countdown} · {cycle.phase === "night" ? `ซอมบี้ ${targetCount} ตัว` : `ขยะ ${targetCount} ชิ้น`}{student && ` · ${earned}/${cycle.cap} แต้ม · ${spells} คาถา`}</span>
+    {cycle.status === "running" && (waitingForStudent
+      ? <small>รอนักเรียนลงมาเดินในโลก</small>
+      : targetCount === 0 && <small>กำลังหาจุดเกิดใกล้ผู้เล่น</small>)}
     {student && <small>{holding ? "นำขยะไปใส่ถังสีเขียว" : !spells ? "ซื้อคาถาที่ร้านค้าแต้ม" : cycle.phase === "night" ? "เล็งไปที่ซอมบี้ · วงสีฟ้าเป็นเขตปลอดภัยจากซอมบี้" : "เล็งไม้กายสิทธิ์ไปที่ขยะ"}</small>}
     {holding && <button type="button" className="button button-quiet" onClick={drop}>วางขยะ</button>}
   </aside>;
@@ -99,6 +103,9 @@ export function createCycleVisuals(scene: THREE.Scene) {
     [0.55,0.12,0.38,0,1.28,0,0x173f44], [0.38,0.32,0.03,0,0.75,0.4,0xf1f7df],
   ]);
   const visuals = new Map<string, { mesh: THREE.Mesh; target: Target }>();
+  const targetMarker = new THREE.Mesh(new THREE.OctahedronGeometry(0.24), new THREE.MeshBasicMaterial({ color: 0xffdd72 }));
+  targetMarker.visible = false;
+  scene.add(targetMarker);
   const safeGeometry = new THREE.RingGeometry(5.83, 6, 36).rotateX(-Math.PI / 2);
   const safeMaterial = new THREE.MeshBasicMaterial({ color: 0x91d9fc, transparent: true, opacity: 0.8 });
   const safeRings = [vehicleRespawn, { x: 0, z: 0 }].map(({ x, z }) => {
@@ -137,7 +144,9 @@ export function createCycleVisuals(scene: THREE.Scene) {
     for (const [id, visual] of visuals) if (!targets.has(id)) { visual.mesh.removeFromParent(); visuals.delete(id); }
     return holding;
   }
-  function render(time: number, dt: number, avatars: Map<string, THREE.Group>) {
+  function render(time: number, dt: number, avatars: Map<string, THREE.Group>, viewer: Point) {
+    let closest: THREE.Mesh | undefined;
+    let closestDistance = Infinity;
     for (const { mesh, target } of visuals.values()) {
       const rider = avatars.get(target.carrier);
       const x = rider?.position.x ?? target.x, z = rider?.position.z ?? target.z;
@@ -146,7 +155,17 @@ export function createCycleVisuals(scene: THREE.Scene) {
       mesh.position.z += (z - mesh.position.z) * blend;
       mesh.position.y = rider ? rider.position.y + 0.95 + 0.08 * Math.sin(time * 0.006) : 0;
       mesh.rotation.y = target.rotation;
+      if (target.carrier) continue;
+      const distance = (mesh.position.x - viewer.x) ** 2 + (mesh.position.z - viewer.z) ** 2;
+      if (distance >= closestDistance) continue;
+      closest = mesh;
+      closestDistance = distance;
     }
+    targetMarker.visible = Boolean(closest);
+    if (!closest) return;
+    targetMarker.position.copy(closest.position);
+    targetMarker.position.y += (closest.geometry === zombie ? 2.65 : 1.25) + 0.07 * Math.sin(time * 0.005);
+    targetMarker.rotation.y = time * 0.002;
   }
   return {
     sync, render,
@@ -155,6 +174,7 @@ export function createCycleVisuals(scene: THREE.Scene) {
       for (const { mesh } of visuals.values()) mesh.removeFromParent();
       bins?.removeFromParent(); bins?.dispose();
       safeRings.forEach((ring) => ring.removeFromParent()); safeGeometry.dispose(); safeMaterial.dispose();
+      targetMarker.removeFromParent(); targetMarker.geometry.dispose(); targetMarker.material.dispose();
       litter.dispose(); zombie.dispose(); binGeometry.dispose(); material.dispose();
     },
   };

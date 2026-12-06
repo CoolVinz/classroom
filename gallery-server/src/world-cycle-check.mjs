@@ -17,6 +17,40 @@ const student = (x, z) => ({ role: "student", x, z, trainSeat: -1, protectedUnti
 const noop = () => {};
 const ground = () => 0;
 
+test("a solo teacher sees nearby previews until a student joins, including in a large gallery", () => {
+  for (const [phase, kind, count, position] of [
+    ["day", "cleanup", 0, [0, 0]], ["night", "zombie", 100, [30, -184]],
+  ]) {
+    const { world, view, targets, layout } = fixture(count);
+    const teacher = { ...student(...position), role: "teacher" };
+    const players = new Map([["teacher", teacher]]);
+    world.command(phase, 1000);
+    const tick = (now) => world.tick(now, players, layout, () => assert.fail("Preview attacked"), () => assert.fail("Preview awarded points"), ground);
+    tick(1100);
+    const [preview] = targets.values();
+    assert.equal(preview.kind, kind);
+    assert.ok(safeActivityGround(preview, layout));
+    assert.ok(Math.hypot(preview.x - teacher.x, preview.z - teacher.z) <= 16);
+    tick(1200);
+    const y = kind === "zombie" ? 1.45 : 0.52;
+    const from = { x: preview.x - 2, y, z: preview.z }, to = { x: preview.x + 2, y, z: preview.z };
+    assert.equal(world.firstHit(from, to, view.roundId, "student", 1, 1200), null);
+    assert.equal(world.command("pause", 1300), true);
+    players.set("student", { ...student(0, 0), trainSeat: 0 });
+    tick(1400);
+    assert.equal(targets.size, 0);
+    assert.equal(world.command("resume", 1500), true);
+    tick(3600);
+    assert.equal(targets.size, 0);
+    players.get("student").trainSeat = -1;
+    tick(3700);
+    const [active] = targets.values();
+    assert.equal(active.kind, kind);
+    assert.ok(Math.hypot(active.x, active.z) <= 16);
+    assert.notEqual(active.id, preview.id);
+  }
+});
+
 test("teacher overrides, pause and resume preserve time, and phase changes expire old targets", () => {
   const { world, view, targets, layout } = fixture();
   assert.equal(world.command("day", 1000), true);

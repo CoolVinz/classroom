@@ -11,7 +11,13 @@ export const defaultCycleSettings = Object.freeze({
 });
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
-const walking = (p) => p?.role === "student" && !p.knocked && !p.jailedUntil && !p.vehicleId && p.trainSeat < 0;
+const onFoot = (player) => !player.knocked && !player.jailedUntil && !player.vehicleId && player.trainSeat < 0;
+const walking = (player) => player?.role === "student" && onFoot(player);
+const nearbyOffsets = [9, 12, 16].flatMap((radius) =>
+  [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, 8].map((step) => {
+    const angle = step * Math.PI / 8;
+    return { x: radius * Math.sin(angle), z: -radius * Math.cos(angle) };
+  }));
 export const isSafeRespawn = (point) => distance(point, { x: 0, z: 0 }) < 6 || distance(point, vehicleRespawn) < 6;
 const awayFrom = [portal, shop, depot, jailCell, jailGate];
 
@@ -46,13 +52,14 @@ export class WorldCycle {
     this.settings = defaultCycleSettings;
     this.bins = [];
     this.carrying = new Map();
+    this.previewTargets = new Set();
     this.spawnAt = 0;
     this.spawnIndex = 0;
     this.lastTick = 0;
   }
 
   begin(phase, now) {
-    this.targets.clear(); this.carrying.clear();
+    this.targets.clear(); this.carrying.clear(); this.previewTargets.clear();
     const night = phase === "night";
     Object.assign(this.view, {
       phase, status: "running", roundId: this.makeId(), revision: this.view.revision + 1,
@@ -67,7 +74,7 @@ export class WorldCycle {
     const { view } = this;
     if (action === "day" || action === "night") this.begin(action, now);
     else if (action === "stop") {
-      this.targets.clear(); this.carrying.clear();
+      this.targets.clear(); this.carrying.clear(); this.previewTargets.clear();
       Object.assign(view, { phase: "day", status: "off", endsAt: 0, remainingMs: 0, roundId: "", revision: view.revision + 1 });
     } else if (action === "pause" && view.status === "running" && now < view.endsAt) {
       Object.assign(view, { status: "paused", remainingMs: view.endsAt - now, endsAt: 0, revision: view.revision + 1 });
@@ -98,7 +105,7 @@ export class WorldCycle {
     if (!this.active(roundId, now)) return null;
     let hit = null;
     for (const target of this.targets.values()) {
-      if (target.carrier || (target.kind === "cleanup" && this.carrying.has(sessionId))) continue;
+      if (this.previewTargets.has(target.id) || target.carrier || (target.kind === "cleanup" && this.carrying.has(sessionId))) continue;
       const fraction = target.kind === "zombie" ? playerHitFraction(from, to, target)
         : segmentHitFraction(from, to, { x: target.x, y: 0.52, z: target.z }, 0.62);
       if (fraction !== null && fraction < nearest) { hit = { target, fraction }; nearest = fraction; }
@@ -117,23 +124,28 @@ export class WorldCycle {
     return null;
   }
 
-  spawn(players, layout, night) {
-    if (!players.length) return;
+  spawn(players, layout, night, preview) {
     const rowCount = Math.max(1, Math.ceil(layout.count / GALLERY_COLUMNS));
     const rowStart = blockPosition(0).z;
     const lanes = [-39, -21, -7, 7, 21, 39];
     const round = this.spawnIndex++;
     const anchor = players[round % players.length][1];
     const row = Math.min(rowCount-1, Math.max(0, Math.round((rowStart-anchor.z)/ROW_SPACING)));
+    const candidates = preview || !this.targets.size
+      ? nearbyOffsets.map(({ x, z }) => ({ x: anchor.x + x, z: anchor.z + z })) : [];
     for (let attempt = 0; attempt < 30; attempt++) {
       const nearbyRow = Math.min(rowCount-1, Math.max(0, row + [0, -1, 1, -2, 2][Math.floor(attempt / 6)]));
-      const candidate = { x: lanes[(round + attempt) % lanes.length], z: rowStart - nearbyRow * ROW_SPACING + (round % 2 ? -5 : 5) };
+      candidates.push({ x: lanes[(round + attempt) % lanes.length], z: rowStart - nearbyRow * ROW_SPACING + (round % 2 ? -5 : 5) });
+    }
+    for (const candidate of candidates) {
       const gap = distance(candidate, anchor);
       if (gap > 33 || (night && gap < 8) || !safeActivityGround(candidate, layout)) continue;
       if (players.some(([, player]) => distance(candidate, player) < (night ? 6 : 1.5)) ||
           this.bins.some((bin) => distance(bin, candidate) < 4) || [...this.targets.values()].some((target) => distance(target, candidate) < 2)) continue;
       const target = this.makeTarget();
-      Object.assign(target, candidate, { id: this.makeId(), kind: night ? "zombie" : "cleanup", carrier: "", rotation: 0 });
+      const rotation = night ? Math.atan2(anchor.x - candidate.x, anchor.z - candidate.z) : 0;
+      Object.assign(target, candidate, { id: this.makeId(), kind: night ? "zombie" : "cleanup", carrier: "", rotation });
+      if (preview) this.previewTargets.add(target.id);
       this.targets.set(target.id, target);
       return;
     }
@@ -141,16 +153,24 @@ export class WorldCycle {
 
   tick(now, players, layout, knock, reward, height) {
     for (const [sessionId] of this.carrying) if (!walking(players.get(sessionId))) this.drop(sessionId);
+    const visitors = [...players];
+    const teacherAlone = visitors.length === 1 && visitors[0][1].role === "teacher";
+    if (this.previewTargets.size && !teacherAlone) {
+      for (const id of this.previewTargets) this.targets.delete(id);
+      this.previewTargets.clear();
+      this.spawnAt = now;
+    }
     if (this.view.status !== "running") return;
     if (now >= this.view.endsAt) this.begin(this.view.phase === "day" ? "night" : "day", now);
     const night = this.view.phase === "night";
-    const eligible = [...players].filter(([, player]) => walking(player));
+    const eligible = visitors.filter(([, player]) => walking(player));
+    const preview = teacherAlone && onFoot(visitors[0][1]);
     const dt = Math.min(0.1, (now - this.lastTick) / 1000);
     this.lastTick = now;
-    if (now >= this.spawnAt) {
+    if ((preview || eligible.length) && now >= this.spawnAt) {
       this.spawnAt = now + (night ? 3500 : 2500);
       const max = Math.min(night ? 12 : 24, Math.max(3, Math.ceil(eligible.length / (night ? 4 : 2))));
-      if (this.targets.size < max) this.spawn(eligible, layout, night);
+      if (this.targets.size < max) this.spawn(preview ? visitors : eligible, layout, night, preview);
     }
     if (!night) {
       for (const [sessionId, itemId] of this.carrying) {

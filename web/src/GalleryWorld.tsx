@@ -99,6 +99,8 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const [cycleProgress, setCycleProgress] = useState({ roundId: "", earned: 0 });
   const [cycleMessage, setCycleMessage] = useState("");
   const [holdingLitter, setHoldingLitter] = useState(false);
+  const [cycleTargetCount, setCycleTargetCount] = useState(0);
+  const [cycleWaitingForStudent, setCycleWaitingForStudent] = useState(false);
   const [santaMessage, setSantaMessage] = useState("");
   const [santaForm, setSantaForm] = useState<SantaSettings>({ fuseSeconds: 5, respawnSeconds: 10 });
   const lastSavedSantaSettings = useRef<SantaSettings | null>(null);
@@ -249,7 +251,8 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   useEffect(() => {
     lastSavedTrainSettings.current = null; lastSavedSantaSettings.current = null; setTrainView(null); setTrainSeat(-1); setDisplayPages({});
     setSantaActive(false); setNearestPresent(""); setGiftMessage(""); setSantaForm({ fuseSeconds: 5, respawnSeconds: 10 });
-    setWanted(null); setActiveMenu(null); setCycle(null); setHoldingLitter(false); setCycleProgress({ roundId: "", earned: 0 }); setCycleMessage("");
+    setWanted(null); setActiveMenu(null); setCycle(null); setHoldingLitter(false); setCycleTargetCount(0); setCycleWaitingForStudent(false);
+    setCycleProgress({ roundId: "", earned: 0 }); setCycleMessage("");
     window.clearTimeout(activityTimeout.current);
     setWallet(null); setShopPrices(null); setQuote(null); setActivityPanel(""); setActivity(""); setActivityMessage(""); setActivityPending(false);
     setVotePending(false); setVoteNotice(null); setSelected(null); setPreview(null); setExhibitionDraft(null);
@@ -911,6 +914,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           }
           const holding = cycleVisuals.sync(wire, state.cycleTargets, state.cycleBins, room.sessionId);
           setHoldingLitter((prior) => prior === holding ? prior : holding);
+          setCycleTargetCount(state.cycleTargets.size);
+          let ready = false;
+          state.players.forEach((player: { role: string; knocked: boolean; jailedUntil: number; vehicleId: string; trainSeat: number }) => {
+            if ((player.role === "student" || state.players.size === 1) &&
+                !player.knocked && !player.jailedUntil && !player.vehicleId && player.trainSeat < 0) ready = true;
+          });
+          setCycleWaitingForStudent(!ready);
         }
         collisionEnabled = Boolean(state.patrolBackup);
         if (state.officer) {
@@ -1258,7 +1268,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         appliedAdjustment = view;
       }
       if (!previewRef.current) {
-        cycleVisuals.render(time, dt, avatarMeshes);
+        cycleVisuals.render(time, dt, avatarMeshes, visual);
         renderer.render(scene, camera);
       }
     };
@@ -1642,10 +1652,10 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           </button>)}
           {vehicleMessage && <small role="status">{vehicleMessage}</small>}
         </section>}
-        {cycle && manifest?.cycle && <CycleSettingsPanel key={classroomId} cycle={cycle} settings={manifest.cycle}
+        {cycle && manifest?.cycle && <CycleSettingsPanel key={`cycle-${classroomId}`} cycle={cycle} settings={manifest.cycle}
           command={commandCycle} message={cycleMessage} save={saveCycleSettings} />}
         {manifest?.patrol && <PatrolSettingsForm key={`patrol-${classroomId}`} settings={manifest.patrol} save={savePatrolSettings} />}
-        {manifest?.shop && <ShopPriceForm key={classroomId} prices={manifest.shop} save={saveShopPrices} />}
+        {manifest?.shop && <ShopPriceForm key={`shop-${classroomId}`} prices={manifest.shop} save={saveShopPrices} />}
         <section className="gallery-management"><strong>🎅 ซานต้าตัวแสบ</strong><p>{santaActive ? "กำลังกวาดตาดูทางเดิน · ของขวัญใหม่ทุก 8 วินาที" : "กิจกรรมปิดอยู่"}</p><div className="gallery-management-actions"><button className="button button-quiet" onClick={santaCommand}>{santaActive ? "หยุดกิจกรรมและเก็บของขวัญ" : "เริ่มกิจกรรมคริสต์มาส"}</button></div><div className="gallery-access-mode"><label>นับถอยหลังก่อนระเบิด (วินาที)<input type="number" min={1} max={15} step={1} value={santaForm.fuseSeconds} onChange={(event) => setSantaForm({ ...santaForm, fuseSeconds: Number(event.target.value) })} /></label><label>เวลาคูลดาวน์ก่อนเกิดใหม่ (วินาที)<input type="number" min={3} max={60} step={1} value={santaForm.respawnSeconds} onChange={(event) => setSantaForm({ ...santaForm, respawnSeconds: Number(event.target.value) })} /></label><button className="button button-quiet" disabled={loading || !Number.isInteger(santaForm.fuseSeconds) || santaForm.fuseSeconds < 1 || santaForm.fuseSeconds > 15 || !Number.isInteger(santaForm.respawnSeconds) || santaForm.respawnSeconds < 3 || santaForm.respawnSeconds > 60} onClick={() => void saveSantaSettings()}>บันทึกการตั้งค่าระเบิด</button></div><small>นับถอยหลังปรับได้ 1–15 วินาที · คูลดาวน์เกิดใหม่ 3–60 วินาที</small>{santaMessage && <small role="status">{santaMessage}</small>}</section>
         <section className="gallery-management gallery-access">
           <strong>สิทธิ์เข้าโลกของนักเรียน</strong>
@@ -1711,6 +1721,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       {cycle && cycle.status !== "off" && !menuOpen && !customizerOpen && !activityPanel && (
         <CycleHud cycle={cycle} student={!teacher} spells={wallet?.spells ?? 0}
           earned={cycleProgress.roundId === cycle.roundId ? cycleProgress.earned : 0}
+          targetCount={cycleTargetCount} waitingForStudent={cycleWaitingForStudent}
           holding={holdingLitter && !knockSeconds} drop={() => roomRef.current?.send("cycle-drop")} />
       )}
       {knockSeconds > 0 ? <div className="gallery-knockdown" role="status">{knockCause === "jail"
