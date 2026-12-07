@@ -19,7 +19,7 @@ import { avatarHeight, avatarRadius, blockingProp, clearGround, jumpApex, slideP
 
 if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
 const pool = new pg.Pool(databaseConfig());
-const Player = schema({ displayName: t.string(), role: t.string(), skinColor: t.string(), hairColor: t.string(), shirtColor: t.string(), trousersColor: t.string(), hairStyle: t.string(), hatStyle: t.string(), glassesStyle: t.string(), shoeStyle: t.string(), hatColor: t.string(), glassesColor: t.string(), shoeColor: t.string(), x: t.number().default(0), z: t.number().default(0), rotation: t.number().default(0), sequence: t.number().default(0), jump: t.number().default(0), movementEpoch: t.number().default(0), knocked: t.boolean().default(false), knockCause: t.string().default(""), wantedCount: t.number().default(0), wantedSince: t.number().default(0), jailedUntil: t.number().default(0), vehicleId: t.string().default(""), respawnAt: t.number().default(0), protectedUntil: t.number().default(0), trainSeat: t.number().default(-1) });
+const Player = schema({ displayName: t.string(), role: t.string(), skinColor: t.string(), hairColor: t.string(), shirtColor: t.string(), trousersColor: t.string(), hairStyle: t.string(), hatStyle: t.string(), glassesStyle: t.string(), shoeStyle: t.string(), hatColor: t.string(), glassesColor: t.string(), shoeColor: t.string(), x: t.number().default(0), z: t.number().default(0), rotation: t.number().default(0), sequence: t.number().default(0), jump: t.number().default(0), movementEpoch: t.number().default(0), knocked: t.boolean().default(false), knockCause: t.string().default(""), wantedCount: t.number().default(0), wantedSince: t.number().default(0), jailedUntil: t.number().default(0), vehicleId: t.string().default(""), respawnAt: t.number().default(0), protectedUntil: t.number().default(0), trainSeat: t.number().default(-1), wandEquipped: t.boolean().default(false) });
 const Bolt = schema({ id: t.string(), x: t.number(), y: t.number(), z: t.number() });
 const Train = schema({ active: t.boolean().default(false), x: t.number().default(0), z: t.number().default(2), rotation: t.number().default(0), phase: t.string().default("waiting"), stopId: t.string().default("entrance"), nextStopId: t.string().default(""), departureAt: t.number().default(0), arrivalAt: t.number().default(0), mode: t.string().default("auto"), intervalSeconds: t.number().default(120), seats: t.number().default(0), revision: t.number().default(0), startStudentId: t.string().default(""), layoutRoster: t.string().default("[]"), exhibitionAssignmentId: t.string().default("") });
 const Vehicle = schema({ id: t.string(), kind: t.string(), rental: t.boolean().default(false), x: t.number(), y: t.number(), z: t.number(), rotation: t.number(), revision: t.number(), driverId: t.string(), hitsRemaining: t.number().default(0), hitLimit: t.number().default(0), fuelRemaining: t.number().default(0), fuelCapacity: t.number().default(0), landing: t.boolean().default(false) });
@@ -87,6 +87,7 @@ class ClassroomGallery extends Room {
   worldTimer;
   jumpStarts = new Map();
   castTimes = new Map();
+  wandEquipmentRequests = new Map();
   usedShotIds = new Set();
   lifeStates = new Map();
   wantedRecords = new Map();
@@ -137,6 +138,7 @@ class ClassroomGallery extends Room {
       this.jumpTimes.set(client.sessionId, now); this.jumpStarts.set(client.sessionId, now); player.jump++;
     });
     this.onMessage("cast", (client, message) => { void this.cast(client, message).catch(() => client.send("cast-result", { ok: false })); });
+    this.onMessage("wand-equipment", (client, message) => { void this.setWandEquipment(client, message); });
     for (const [command, result, handle] of [
       ["wallet-read", "wallet", (client) => this.wallet(client)],
       ["shop-open", "shop-result", (client) => this.openShop(client)],
@@ -844,6 +846,7 @@ class ClassroomGallery extends Room {
     vehicle.driverId = sessionId;
     vehicle.revision++;
     player.vehicleId = vehicle.id;
+    player.wandEquipped = false;
     this.resetPosition(sessionId, player, vehicle.x, vehicle.z, vehicle.rotation);
   }
 
@@ -1004,6 +1007,48 @@ class ClassroomGallery extends Room {
     return true;
   }
 
+  async setWandEquipment(client, message) {
+    const { sessionId } = client;
+    const auth = this.members.get(sessionId), player = this.state.players.get(sessionId);
+    if (!auth || !player || !isRequestId(message?.requestId) || typeof message.equipped !== "boolean") return;
+    const reply = (requestId, ok) => client.send("wand-equipment-result", { requestId, ok, equipped: player.wandEquipped });
+    const pending = this.wandEquipmentRequests.get(sessionId);
+    if (!message.equipped) {
+      if (pending) pending.requestId = null;
+      player.wandEquipped = false;
+      return reply(message.requestId, true);
+    }
+    const canEquip = () => this.members.get(sessionId) === auth && !cannotAct(player) && !player.vehicleId &&
+      (auth.role === "teacher" || player.trainSeat < 0);
+    if (!canEquip()) {
+      if (pending) pending.requestId = null;
+      return reply(message.requestId, false);
+    }
+    if (player.wandEquipped) return reply(message.requestId, true);
+    if (pending) {
+      pending.requestId = message.requestId;
+      pending.epoch = player.movementEpoch;
+      return;
+    }
+    const request = { requestId: message.requestId, epoch: player.movementEpoch };
+    this.wandEquipmentRequests.set(sessionId, request);
+    const isCurrent = () => request.requestId && canEquip() && request.epoch === player.movementEpoch;
+    let allowed = false;
+    try {
+      // Coalesce rapid toggles before reading the wallet again.
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      allowed = Boolean(isCurrent() && await stillAllowed(auth) &&
+        (auth.role === "teacher" || (await readWallet(pool, auth)).spells > 0));
+    } catch {
+      allowed = false;
+    } finally {
+      this.wandEquipmentRequests.delete(sessionId);
+    }
+    if (!request.requestId || this.members.get(sessionId) !== auth) return;
+    player.wandEquipped = allowed && Boolean(isCurrent());
+    reply(request.requestId, player.wandEquipped);
+  }
+
   async cast(client, message) {
     const auth=this.members.get(client.sessionId), player=this.state.players.get(client.sessionId), aim=validAim(message), now=Date.now();
     if (aim) aim.shotId = aim.shotId.toLowerCase();
@@ -1027,6 +1072,11 @@ class ClassroomGallery extends Room {
       if (!eligible() || this.worldActions.has(client.sessionId)) { client.send("cast-result", { ok: false }); return; }
       spells = await withStudentWallet(pool, auth, (tx) => useItem(tx, auth, "wand", aim.shotId, eligible));
       if (spells === null) { client.send("cast-result", { ok: false }); return; }
+      if (spells === 0) {
+        player.wandEquipped = false;
+        const pending = this.wandEquipmentRequests.get(client.sessionId);
+        if (pending) pending.requestId = null;
+      }
       if (!eligible()) { client.send("cast-result", { ok: true, spells }); return; }
     } else if (!(await stillAllowed(auth)) || !eligible()) { client.send("cast-result", { ok: false }); return; }
     const bolt = new Bolt();
@@ -1126,6 +1176,7 @@ class ClassroomGallery extends Room {
     this.state.players.delete(client.sessionId);
     this.members.delete(client.sessionId);
     this.movementTimes.delete(client.sessionId);
+    this.wandEquipmentRequests.delete(client.sessionId);
     this.movementMessages.delete(client.sessionId);
     this.appearanceTimes.delete(client.sessionId);
     this.jumpTimes.delete(client.sessionId);
@@ -1137,7 +1188,7 @@ class ClassroomGallery extends Room {
 
 const gameServer = new Server({
   express: (app) => {
-    app.get("/__gallery_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("world-cycle-v1"));
+    app.get("/__gallery_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("wand-equipment-v1"));
     app.get("/__live_activity_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("live-activity-v5"));
   },
 });

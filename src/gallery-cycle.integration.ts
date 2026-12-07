@@ -92,6 +92,16 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
     await waitFor(() => [...scene(host).cycleTargets.values()].some((item: any) => item.kind === "cleanup"));
     const previewIds = [...scene(host).cycleTargets.keys()];
     const guest = await join(learner);
+    const setEquipment = (room: Room, equipped: boolean) => send(room, "wand-equipment", "wand-equipment-result",
+      { requestId: randomUUID(), equipped });
+    expect(await setEquipment(host, true)).toMatchObject({ ok: true, equipped: true });
+    await waitFor(() => scene(guest).players.get(host.sessionId)?.wandEquipped === true);
+    guest.send("wand-equipment", { requestId: randomUUID(), equipped: true });
+    expect(await setEquipment(guest, false)).toMatchObject({ ok: true, equipped: false });
+    await Bun.sleep(250);
+    expect(scene(host).players.get(guest.sessionId).wandEquipped).toBe(false);
+    expect(await setEquipment(guest, true)).toMatchObject({ ok: true, equipped: true });
+    await waitFor(() => scene(host).players.get(guest.sessionId)?.wandEquipped === true);
     expect(await command(guest, "night")).toMatchObject({ ok: false });
     await waitFor(() => scene(guest).cycleTargets?.size > 0 &&
       previewIds.every((id) => !scene(guest).cycleTargets.has(id)));
@@ -138,6 +148,14 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
     expect([...recorded]).toEqual([{ kind: "cleanup", points: 2 }, { kind: "zombie", points: 4 }]);
     expect(await command(host, "stop")).toMatchObject({ ok: true });
     await waitFor(() => scene(guest).cycle.status === "off" && scene(guest).cycleTargets.size === 0);
+    await sql`UPDATE classroom.gallery_purchases
+      SET remaining=1, use_ids=use_ids || ARRAY(SELECT gen_random_uuid() FROM generate_series(1,12))
+      WHERE account_id=${student} AND classroom_id=${classroom}`;
+    await Bun.sleep(2100);
+    expect(await send(guest, "cast", "cast-result", { shotId: randomUUID(), dx: 0, dy: 0, dz: 1 }))
+      .toMatchObject({ ok: true, spells: 0 });
+    await waitFor(() => scene(host).players.get(guest.sessionId)?.wandEquipped === false);
+    expect(await setEquipment(guest, true)).toMatchObject({ ok: false, equipped: false });
 
     await sql.begin(async (tx) => {
       for (const [index, { account, roster, file }] of loadAccounts.entries()) {
@@ -158,6 +176,10 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
     console.info("50 local connections received night state and a zombie within " + Math.round(performance.now() - started) + " ms of the teacher confirmation.");
     expect(await command(host, "stop")).toMatchObject({ ok: true });
     await waitFor(() => connected.every((room) => scene(room).cycle.status === "off"));
+    await host.leave();
+    connected.splice(connected.indexOf(host), 1);
+    await waitFor(() => !scene(guest).players.has(host.sessionId));
+    expect(player(await join(educator)).wandEquipped).toBe(false);
   } finally {
     await Promise.allSettled(connected.map((room) => room.leave()));
     server.kill(); if (server.exitCode === null) await once(server, "exit");
