@@ -169,7 +169,6 @@ export function createCycleVisuals(scene: THREE.Scene) {
   }
   return {
     sync, render,
-    addAimTargets(bodies: THREE.Object3D[]) { for (const { mesh, target } of visuals.values()) if (!target.carrier) bodies.push(mesh); },
     dispose() {
       for (const { mesh } of visuals.values()) mesh.removeFromParent();
       bins?.removeFromParent(); bins?.dispose();

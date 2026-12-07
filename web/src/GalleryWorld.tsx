@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import * as THREE from "three";
 import { Client } from "@colyseus/sdk";
 import { api } from "./api";
@@ -10,7 +10,7 @@ import { galleryFileUrl, galleryTicketRequest } from "./gallery-api";
 import { galleryModelIdForHit } from "./gallery-picking";
 import { animateAvatarCharacter, avatarHipHeight, avatarNameLabelY, createAvatarCharacter, defaultAvatarAppearance, disposeAvatarCharacter, type AvatarAppearance } from "./gallery-avatar";
 import { correctionOffset, facingRotation, interpolateTrain, jumpHeight, reconcilePosition, touchDirection, walkingStep, type Move, type TrainSample } from "./gallery-motion";
-import { canvasAimPoint, wandAim } from "./gallery-aim";
+import { canvasAimPoint, frameWandCamera, wandAim, type WandTarget } from "./gallery-aim";
 import { enterGalleryFullscreen, unlockGalleryOrientation } from "./gallery-fullscreen";
 import { blockPosition, exhibitPosition, trainStartStation, trainTrack } from "../../gallery-server/src/train-layout.mjs";
 import { aisleTreeTrunk, avatarHeight, avatarRadius, blockingProp, jumpApex, slidePastProps, studentSpaceCollision } from "../../gallery-server/src/student-space.mjs";
@@ -132,15 +132,17 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const trainSeatRef = useRef(-1);
   const lastSavedTrainSettings = useRef<TrainSettings | null>(null);
   const [wandMode, setWandMode] = useState(false);
-  const [aimValid, setAimValid] = useState(false);
+  const [aimStatus, setAimStatus] = useState<"blocked" | "ready" | "target">("blocked");
+  const [pointerLocked, setPointerLocked] = useState(false);
+  const [hitFlash, setHitFlash] = useState(false);
+  const shoulderRef = useRef(1);
+  const pointerReleasedAt = useRef(-Infinity);
   const [santaActive, setSantaActive] = useState(false);
   const [nearestPresent, setNearestPresent] = useState("");
   const [openingPresent, setOpeningPresent] = useState("");
   const [giftMessage, setGiftMessage] = useState("");
   const [blastDeadline, setBlastDeadline] = useState(0);
   const [blastSeconds, setBlastSeconds] = useState(0);
-  const crosshairRef = useRef<HTMLDivElement>(null);
-  const aimPoint = useRef(new THREE.Vector2());
   const [castReady, setCastReady] = useState(true);
   const [knockSeconds, setKnockSeconds] = useState(0);
   const [wanted, setWanted] = useState<{ entries: WantedEntry[]; targetId: string } | null>(null);
@@ -188,6 +190,12 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const onFullscreenChange = () => { if (!document.fullscreenElement) { setImmersive(false); unlockGalleryOrientation(); } };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (document.pointerLockElement === canvasRef.current && canvasRef.current) {
+        event.preventDefault();
+        document.exitPointerLock();
+        return;
+      }
+      if (performance.now() - pointerReleasedAt.current < 150) return;
       if (previewRef.current) { setPreview(null); return; }
       if (activeMenu) {
         setActiveMenu(null);
@@ -205,10 +213,12 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
   }, 0); }, []);
   useEffect(() => {
-    aimPoint.current.set(0, 0);
-    setAimValid(false);
-    if (crosshairRef.current) { crosshairRef.current.style.left = "50%"; crosshairRef.current.style.top = "50%"; }
-  }, [wandMode]);
+    const canvas = canvasRef.current;
+    if (canvas && document.pointerLockElement === canvas && (!wandMode || menuOpen || activityPanel ||
+        preview || customizerOpen || driving || knockSeconds || landscapeRequired || (!teacher && trainSeat >= 0))) {
+      document.exitPointerLock();
+    }
+  }, [wandMode, menuOpen, activityPanel, preview, customizerOpen, driving, knockSeconds, landscapeRequired, teacher, trainSeat]);
   useEffect(() => {
     if (!knockSeconds) return;
     const timer = window.setInterval(() => {
@@ -652,13 +662,12 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         }
       }
     };
-    const raycaster = new THREE.Raycaster(); const pointer = new THREE.Vector2();
+    const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2(), center = new THREE.Vector2();
     let activePointer: number | null = null, dragged = false, lastX = 0, lastY = 0, startX = 0, startY = 0, yaw = 0, cameraPitch = 0.34;
-    const moveCrosshair = (event: PointerEvent) => {
-      if (!wandRef.current || menuOpenRef.current || customizerOpenRef.current || document.hidden) return;
-      const point = canvasAimPoint(event.clientX, event.clientY, canvas.getBoundingClientRect());
-      aimPoint.current.set(point.x, point.y);
-      if (crosshairRef.current) { crosshairRef.current.style.left = `${(point.x + 1) * 50}%`; crosshairRef.current.style.top = `${(1 - point.y) * 50}%`; }
+    let aimBlend = 0, cameraShoulder = shoulderRef.current, hadPointerLock = false;
+    const look = (dx: number, dy: number) => {
+      yaw -= dx * (wandRef.current ? 0.0035 : 0.005);
+      cameraPitch = THREE.MathUtils.clamp(cameraPitch + dy * (wandRef.current ? 0.0025 : -0.003), 0.08, 0.85);
     };
     const cancelPointer = () => {
       const captured = activePointer; activePointer = null; dragged = false;
@@ -668,8 +677,15 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (previewRef.current) return;
       const key = event.key.toLowerCase();
       const target = event.target instanceof HTMLElement ? event.target : null;
-      if (!customizerOpenRef.current && key === "f" && wandRef.current && !target?.matches("input, textarea, select") && !target?.isContentEditable) { event.preventDefault(); fireWandRef.current(); return; }
       if (menuOpenRef.current || activityPanelRef.current || customizerOpenRef.current || target?.matches("input, textarea, select") || (key === " " && target?.matches("button")) || target?.isContentEditable) return;
+      if (wandRef.current && (key === "f" || key === "v")) {
+        event.preventDefault();
+        if (!event.repeat) {
+          if (key === "f") fireWandRef.current();
+          else shoulderRef.current *= -1;
+        }
+        return;
+      }
       const drivingKind = drivingKindRef.current;
       if (drivingKind && vehicleSpecs[drivingKind].flying && (key === "q" || key === "e")) {
         event.preventDefault(); keys.add(key); return;
@@ -679,7 +695,21 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       }
     };
     const keyUp = (event: KeyboardEvent) => keys.delete(event.key.toLowerCase());
-    const onBlur = () => { keys.clear(); resetTouchJoystick(touchKnobRef.current, touchRef.current); jumpRef.current = false; liftRef.current = 0; cancelPointer(); };
+    const onBlur = () => {
+      keys.clear(); resetTouchJoystick(touchKnobRef.current, touchRef.current); jumpRef.current = false; liftRef.current = 0; cancelPointer();
+      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      setAimStatus("blocked");
+    };
+    const onPointerLockChange = () => {
+      const locked = document.pointerLockElement === canvas;
+      if (locked || hadPointerLock) cancelPointer();
+      if (hadPointerLock && !locked) { pointerReleasedAt.current = performance.now(); keys.clear(); jumpRef.current = false; }
+      hadPointerLock = locked;
+      setPointerLocked(locked);
+    };
+    const onMouseLook = (event: MouseEvent) => {
+      if (document.pointerLockElement === canvas && canAim()) look(event.movementX, event.movementY);
+    };
     const updateOrientation = () => {
       const required = touchDevice && window.innerHeight > window.innerWidth;
       landscapeRequiredRef.current = required;
@@ -687,28 +717,25 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (required) onBlur();
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (menuOpenRef.current || activityPanelRef.current || customizerOpenRef.current || document.hidden || activePointer !== null) return;
+      if (event.button !== 0 || viewObstructed() || activePointer !== null) return;
+      if (document.pointerLockElement === canvas) {
+        if (event.pointerType === "mouse") fireWandRef.current();
+        return;
+      }
       activePointer = event.pointerId; dragged = false; lastX = startX = event.clientX; lastY = startY = event.clientY;
       canvas.setPointerCapture(event.pointerId);
-      if (event.pointerType !== "touch") moveCrosshair(event);
     };
     const onPointerMove = (event: PointerEvent) => {
-      if (menuOpenRef.current || activityPanelRef.current || customizerOpenRef.current || document.hidden) return;
-      if (activePointer === null) { if (event.pointerType !== "touch") moveCrosshair(event); return; }
-      if (activePointer !== event.pointerId) return;
+      if (viewObstructed() || activePointer !== event.pointerId || document.pointerLockElement === canvas) return;
       dragged ||= Math.hypot(event.clientX - startX, event.clientY - startY) >= 5;
-      if (dragged) {
-        yaw -= (event.clientX - lastX) * 0.005;
-        cameraPitch = THREE.MathUtils.clamp(cameraPitch - (event.clientY - lastY) * 0.003, 0.08, 0.85);
-      }
+      if (dragged) look(event.clientX - lastX, event.clientY - lastY);
       lastX = event.clientX; lastY = event.clientY;
     };
     const onPointerUp = (event: PointerEvent) => {
       if (activePointer !== event.pointerId) return;
       const tapped = !dragged && Math.hypot(event.clientX - startX, event.clientY - startY) < 5;
       cancelPointer();
-      if (!tapped || customizerOpenRef.current || document.hidden || drivingRef.current) return;
-      if (wandRef.current) { moveCrosshair(event); return; }
+      if (!tapped || viewObstructed() || drivingRef.current || wandRef.current) return;
       const point = canvasAimPoint(event.clientX, event.clientY, canvas.getBoundingClientRect()); pointer.set(point.x, point.y);
       camera.updateMatrixWorld(); raycaster.setFromCamera(pointer, camera);
       const hit = raycaster.intersectObjects([...loadedModels.values()].map((model) => model.object), true)[0];
@@ -722,23 +749,46 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     let alive = true, frame = 0, lastSend = 0, lastFrame = performance.now(), local = { x: 0, z: 0, rotation: 0 }, room: any;
     let initialized = false, sequence = 0, lastAcknowledged = -1, jumpTime = -Infinity, movementEpoch = 0, pending: Move[] = [], unsent = { dx: 0, dz: 0 };
     let visualOffset = { x: 0, z: 0 };
-    const aimOrigin = new THREE.Vector3(), aimBodies: THREE.Object3D[] = [];
-    let lastAimCheck = 0, cooldownTimer: number | undefined;
+    const aimOrigin = new THREE.Vector3(), aimTargets: WandTarget[] = [], ownShots = new Set<string>();
+    let lastAimCheck = 0, cooldownTimer: number | undefined, hitTimer: number | undefined;
+    const viewObstructed = () => Boolean(previewRef.current || menuOpenRef.current || activityPanelRef.current ||
+      customizerOpenRef.current || document.hidden || landscapeRequiredRef.current);
+    const canAim = () => Boolean(wandRef.current && canEquipWandRef.current && initialized && room?.connection?.isOpen &&
+      !viewObstructed() && (touchDevice || document.hasFocus()) && !knockedRef.current && !drivingRef.current &&
+      (teacher || trainSeatRef.current < 0));
     const currentAim = () => {
-      if (!canEquipWandRef.current || !wandRef.current || !initialized || !room?.connection?.isOpen || customizerOpenRef.current ||
-        menuOpenRef.current || activityPanelRef.current || document.hidden || (!touchDevice && !document.hasFocus()) ||
-        knockedRef.current || drivingRef.current || (!teacher && trainSeatRef.current >= 0)) return null;
-      aimBodies.length = 0;
-      for (const [id, avatar] of avatarMeshes) if (id !== room.sessionId && avatar.userData.role === "student" && avatar.userData.character) aimBodies.push(avatar.userData.character);
-      if (!teacher && currentCycle?.status === "running") cycleVisuals.addAimTargets(aimBodies);
-      aimOrigin.set(local.x + Math.sin(local.rotation) * 0.45, 1.45, local.z + Math.cos(local.rotation) * 0.45);
-      return wandAim(raycaster, camera, aimPoint.current, aimOrigin, aimBodies);
+      if (!canAim()) return null;
+      const players = room.state.players as ReadonlyMap<string, Avatar>;
+      const own = players.get(room.sessionId);
+      if (!own) return null;
+      aimTargets.length = 0;
+      const now = Date.now();
+      for (const [id, player] of players) {
+        if (id === room.sessionId || player.role !== "student" || player.knocked || player.jailedUntil ||
+            (player.protectedUntil ?? 0) > now) continue;
+        const position = avatarMeshes.get(id)?.position;
+        if (position) aimTargets.push({ kind: "avatar", x: position.x, y: position.y, z: position.z });
+      }
+      if (!teacher && currentCycle?.status === "running") {
+        const targets = room.state.cycleTargets as ReadonlyMap<string, { kind: "cleanup" | "zombie"; x: number; z: number; carrier: string }>;
+        const holding = currentCycle.phase === "day" && [...targets.values()].some((target) => target.carrier === room.sessionId);
+        for (const target of targets.values()) {
+          if (!target.carrier && !holding) aimTargets.push({ kind: target.kind, x: target.x, y: 0, z: target.z });
+        }
+      }
+      aimOrigin.set(own.x + Math.sin(own.rotation) * 0.45, 1.45, own.z + Math.cos(own.rotation) * 0.45);
+      camera.updateMatrixWorld();
+      raycaster.setFromCamera(center, camera);
+      return wandAim(raycaster.ray, aimOrigin, aimTargets);
     };
     fireWandRef.current = () => {
       if (Date.now() < castReadyAt.current) return;
       const aim = currentAim();
-      if (!aim) { setAimValid(false); return; }
-      room.send("cast", { shotId: crypto.randomUUID(), ...aim });
+      if (!aim) { setAimStatus("blocked"); return; }
+      const shotId = crypto.randomUUID();
+      ownShots.add(shotId);
+      if (ownShots.size > 8) ownShots.delete(ownShots.values().next().value!);
+      room.send("cast", { shotId, ...aim.direction });
       castReadyAt.current = Date.now() + 2000; setCastReady(false); cooldownTimer = window.setTimeout(() => setCastReady(true), 2000);
     };
     let hiddenAt = document.hidden ? performance.now() : 0;
@@ -804,13 +854,16 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const cleanup = () => {
       alive = false;
       for (const id of loadedModels.keys()) evictModel(id);
-      cancelAnimationFrame(frame); window.clearTimeout(cooldownTimer); castReadyAt.current = 0; setCastReady(true); setAimValid(false); fireWandRef.current = () => {}; modelAbort.abort(); activeModelLoad?.controller.abort(); room?.leave(); roomRef.current = null; onBlur(); observer.disconnect();
+      cancelAnimationFrame(frame); window.clearTimeout(cooldownTimer); window.clearTimeout(hitTimer); castReadyAt.current = 0;
+      setCastReady(true); setHitFlash(false); setPointerLocked(false); fireWandRef.current = () => {};
+      modelAbort.abort(); activeModelLoad?.controller.abort(); room?.leave(); roomRef.current = null; onBlur(); observer.disconnect();
       scene.traverse((object) => { const mesh = object as THREE.Mesh; mesh.geometry?.dispose?.(); const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []; materials.forEach((material) => material.dispose()); });
       cycleVisuals.dispose();
       renderer.dispose(); renderer.forceContextLoss(); textures.forEach((texture) => texture.dispose()); avatarMeshes.clear(); boltMeshes.current.clear(); effectMeshes.current = [];
       drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null);
       setActivity("");
       window.removeEventListener("keydown", keyDown); window.removeEventListener("keyup", keyUp); window.removeEventListener("blur", onBlur); window.removeEventListener("resize", updateOrientation); window.removeEventListener("orientationchange", updateOrientation); screen.orientation?.removeEventListener("change", updateOrientation); document.removeEventListener("visibilitychange", onVisibilityChange); unlockGalleryOrientation();
+      document.removeEventListener("pointerlockchange", onPointerLockChange); document.removeEventListener("mousemove", onMouseLook);
       canvas.removeEventListener("pointerdown", onPointerDown); canvas.removeEventListener("pointermove", onPointerMove); canvas.removeEventListener("pointerup", onPointerUp); canvas.removeEventListener("pointercancel", onPointerCancel); canvas.removeEventListener("lostpointercapture", onPointerCancel);
     };
     const ticketRequest = galleryTicketRequest(classroomId);
@@ -820,7 +873,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (!alive) { void room.leave(); return; }
       roomRef.current = room;
       setError("");
-      room.onLeave((code: number) => { if (alive) { setPreview(null); drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null); setActivity(""); if (code === 4403) { setEnabled(false); setManifest(null); setError("ครูหยุดโลกเสมือนสำหรับนักเรียนแล้ว"); return; } if (code === 4003 && !teacher) { initialized = false; setOnline(0); setEnabled(false); setManifest(null); setError("สิทธิ์เข้าโลกเปลี่ยนแล้ว กรุณาตรวจสอบงานล่าสุดหรือรอครูอนุมัติในหน้าห้องเรียน"); return; } initialized = false; setOnline(0); setError("การเชื่อมต่อโลกเสมือนสิ้นสุด กรุณาออกแล้วเข้าใหม่"); } });
+      room.onLeave((code: number) => { if (alive) { onBlur(); setPreview(null); drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null); setActivity(""); if (code === 4403) { setEnabled(false); setManifest(null); setError("ครูหยุดโลกเสมือนสำหรับนักเรียนแล้ว"); return; } if (code === 4003 && !teacher) { initialized = false; setOnline(0); setEnabled(false); setManifest(null); setError("สิทธิ์เข้าโลกเปลี่ยนแล้ว กรุณาตรวจสอบงานล่าสุดหรือรอครูอนุมัติในหน้าห้องเรียน"); return; } initialized = false; setOnline(0); setError("การเชื่อมต่อโลกเสมือนสิ้นสุด กรุณาออกแล้วเข้าใหม่"); } });
       room.onMessage("gallery-refresh", () => { void load().catch((reason) => setError(reason instanceof Error ? reason.message : "โหลดผลงานใหม่ไม่สำเร็จ")); });
       room.onMessage("cast-result", ({ ok, spells }: { ok: boolean; spells?: number }) => {
         if (typeof spells === "number") setWallet((prior) => prior && { ...prior, spells });
@@ -881,9 +934,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         scene.add(mesh);
         effectMeshes.current.push({ mesh, duration, until: performance.now() + duration, velocity });
       }
-      room.onMessage("wand-impact", ({ x, y, z }: { x: number; y: number; z: number }) => {
+      room.onMessage("wand-impact", ({ id, x, y, z }: { id: string; x: number; y: number; z: number }) => {
         addEffect(new THREE.Mesh(new THREE.SphereGeometry(0.3, 8, 6),
           new THREE.MeshBasicMaterial({ color: 0x84f4ff, transparent: true, opacity: 0.9 })), x, y, z, 450);
+        if (!ownShots.delete(id) || viewObstructed()) return;
+        setHitFlash(true);
+        window.clearTimeout(hitTimer);
+        hitTimer = window.setTimeout(() => setHitFlash(false), 240);
       });
       room.onMessage("santa-explosion", ({ x, y, z }: { x: number; y: number; z: number }) => {
         addEffect(new THREE.Mesh(new THREE.IcosahedronGeometry(1, 1),
@@ -1034,7 +1091,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           if (!avatar) {
             avatar = new THREE.Group(); avatar.position.set(player.x, 0, player.z); avatar.rotation.y = player.rotation;
             avatar.userData.walkPhase = 0; avatar.userData.walking = 0; avatar.userData.jumpTime = -Infinity;
-            const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(player.role === "teacher" || player.role === "owner" ? `ครู ${player.displayName}` : player.displayName), transparent: true })); label.scale.set(2.6, 0.5, 1); label.position.y = avatarNameLabelY; avatar.add(label); scene.add(avatar); avatarMeshes.set(id, avatar);
+            const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(player.role === "teacher" || player.role === "owner" ? `ครู ${player.displayName}` : player.displayName), transparent: true })); label.scale.set(2.6, 0.5, 1); label.position.y = avatarNameLabelY; avatar.add(label); avatar.userData.label = label; scene.add(avatar); avatarMeshes.set(id, avatar);
           }
           syncAppearance(avatar, id === room.sessionId ? appearanceRef.current : player, id === room.sessionId);
           avatar.userData.target = { x: player.x, z: player.z, rotation: player.rotation };
@@ -1184,6 +1241,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       const offsetPosition = { x: local.x + visualOffset.x, z: local.z + visualOffset.z };
       const walkingVisual = collisionEnabled && (Math.abs(visualOffset.x) + Math.abs(visualOffset.z) > 0.001)
         ? slidePastProps(props, local, offsetPosition, headHeight) : offsetPosition;
+      const aiming = canAim();
       const visual = ownVehicle ? { x: ownVehicle.group.position.x, z: ownVehicle.group.position.z, rotation: ownVehicle.group.rotation.y }
         : seated ?? { ...walkingVisual, rotation: local.rotation };
       trainGroup.position.set(trainTarget.x, 0, trainTarget.z);
@@ -1218,13 +1276,15 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       }
       for (const [id, avatar] of avatarMeshes) {
         const self = id === room?.sessionId, seat = avatar.userData.trainSeat as number;
+        if (self) avatar.userData.label.visible = !aiming;
         const driven = vehicleMeshes.get(avatar.userData.vehicleId);
         const target = driven ? { x: driven.group.position.x, z: driven.group.position.z, rotation: driven.group.rotation.y }
           : seat >= 0 ? trainSeatPosition(seat) : self ? visual : avatar.userData.target;
         const previousX = avatar.position.x, previousZ = avatar.position.z;
         const blend = driven || seat >= 0 || self ? 1 : 1 - Math.exp(-16 * dt);
         avatar.position.x += (target.x - avatar.position.x) * blend; avatar.position.z += (target.z - avatar.position.z) * blend;
-        avatar.rotation.y += Math.atan2(Math.sin(target.rotation - avatar.rotation.y), Math.cos(target.rotation - avatar.rotation.y)) * blend;
+        const rotation = self && aiming ? yaw + Math.PI : target.rotation;
+        avatar.rotation.y += Math.atan2(Math.sin(rotation - avatar.rotation.y), Math.cos(rotation - avatar.rotation.y)) * blend;
         const height = driven ? 0 : jumpHeight((time - (self ? jumpTime : avatar.userData.jumpTime)) / 1000);
         if (driven) {
           const riderOffset = driven.state.kind === "broom" ? broomSeatHeight - avatarHipHeight : 0.58;
@@ -1236,7 +1296,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         avatar.userData.walking += (Math.min(1, speed / 4) - avatar.userData.walking) * (1 - Math.exp(-15 * dt));
         avatar.userData.walkPhase += Math.min(speed, 5) * dt * 2.4;
         const character = avatar.userData.character as THREE.Group | undefined;
-        if (character) animateAvatarCharacter(character, avatar.userData.walkPhase, avatar.userData.knocked ? 0 : avatar.userData.walking, height > 0, avatar.userData.knocked, self && wandRef.current && !driven, driven?.state.kind);
+        if (character) animateAvatarCharacter(character, avatar.userData.walkPhase, avatar.userData.knocked ? 0 : avatar.userData.walking, height > 0, avatar.userData.knocked, self && aiming, driven?.state.kind);
         if (avatar.userData.shield && avatar.userData.shieldExpires <= Date.now()) { avatar.remove(avatar.userData.shield); avatar.userData.shield.geometry.dispose(); (avatar.userData.shield.material as THREE.Material).dispose(); avatar.userData.shield = null; }
       }
       if (active && !drivingRef.current && time - lastSend > 100) {
@@ -1246,15 +1306,18 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         }
         unsent = { dx: 0, dz: 0 }; lastSend = time;
       }
-      const distance = 8 + cameraPitch * 10;
       const cameraYaw = ownVehicle ? yaw + ownVehicle.group.rotation.y + Math.PI : yaw;
       const viewHeight = ownVehicle?.group.position.y ?? 0;
-      camera.position.set(visual.x + Math.sin(cameraYaw) * distance, viewHeight + 2 + cameraPitch * 10, visual.z + Math.cos(cameraYaw) * distance);
-      camera.lookAt(visual.x, viewHeight + 1.2, visual.z);
+      const cameraBlend = 1 - Math.exp(-14 * dt);
+      aimBlend = THREE.MathUtils.lerp(aimBlend, Number(aiming), cameraBlend);
+      if (Math.abs(aimBlend - Number(aiming)) < 0.001) aimBlend = Number(aiming);
+      cameraShoulder = THREE.MathUtils.lerp(cameraShoulder, shoulderRef.current, cameraBlend);
+      frameWandCamera(camera, { x: visual.x, y: viewHeight, z: visual.z }, cameraYaw, cameraPitch, aimBlend, cameraShoulder);
+      if (!aiming && document.pointerLockElement === canvas) document.exitPointerLock();
       if (time - lastAimCheck >= 100) {
         lastAimCheck = time;
-        const valid = Boolean(currentAim());
-        setAimValid((current) => current === valid ? current : valid);
+        const aim = currentAim();
+        setAimStatus(aim ? (aim.target ? "target" : "ready") : "blocked");
       }
       const nextPivot = selectedRef.current ? loadedModels.get(selectedRef.current.id)?.pivot : undefined;
       const view = adjustmentRef.current;
@@ -1274,7 +1337,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     };
     const onVisibilityChange = () => {
       onBlur();
-      if (document.hidden) { hiddenAt = performance.now(); activeModelLoad?.controller.abort(); setAimValid(false); }
+      if (document.hidden) { hiddenAt = performance.now(); activeModelLoad?.controller.abort(); }
       else {
         const now = performance.now(), paused = hiddenAt ? now - hiddenAt : 0;
         if (Number.isFinite(jumpTime)) jumpTime += paused;
@@ -1288,6 +1351,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     };
     canvas.addEventListener("pointerdown", onPointerDown); canvas.addEventListener("pointermove", onPointerMove); canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("pointercancel", onPointerCancel); canvas.addEventListener("lostpointercapture", onPointerCancel);
+    document.addEventListener("pointerlockchange", onPointerLockChange); document.addEventListener("mousemove", onMouseLook);
     window.addEventListener("keydown", keyDown); window.addEventListener("keyup", keyUp); window.addEventListener("blur", onBlur); window.addEventListener("resize", updateOrientation); window.addEventListener("orientationchange", updateOrientation); screen.orientation?.addEventListener("change", updateOrientation); document.addEventListener("visibilitychange", onVisibilityChange);
     updateOrientation();
     frame = requestAnimationFrame(render);
@@ -1420,11 +1484,20 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const patrol = await api<PatrolSettings>(apiPath(classroomId, "/patrol"), { method: "PUT", body: JSON.stringify(settings) });
     setManifest((current) => current?.classroomId === classroomId ? { ...current, patrol } : current);
   }
-  function toggleWand() {
+  function captureWandMouse(event: ReactMouseEvent<HTMLButtonElement>) {
+    const canvas = canvasRef.current;
+    if (!canvas?.requestPointerLock || !roomRef.current?.connection?.isOpen ||
+        window.matchMedia("(pointer: coarse)").matches || (event.nativeEvent as PointerEvent).pointerType === "touch") return;
+    canvas.focus({ preventScroll: true });
+    try { void Promise.resolve(canvas.requestPointerLock()).catch(() => {}); }
+    catch { /* Drag-to-look remains available. */ }
+  }
+  function toggleWand(event: ReactMouseEvent<HTMLButtonElement>) {
     if (!wandMode && (knockSeconds || driving || (!teacher && trainSeatRef.current >= 0) || !canEquipWand)) return;
     setWandMode((value) => !value);
     setSelected(null);
     setActiveMenu(null);
+    if (!wandMode) captureWandMouse(event);
   }
   function vehicleCommand(action: "reset" | "enter" | "exit", id: string) {
     const room = roomRef.current;
@@ -1713,11 +1786,25 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           : <span>{wallet ? "ซื้อใบขับขี่ที่ร้านค้าแต้มก่อนเริ่มขับ" : "กำลังโหลดใบขับขี่…"}</span>}
         {(activityMessage || activityPending) && <small role="status">{activityPending ? "กำลังดำเนินการ…" : activityMessage}</small>}
       </section>}
-      {wandMode && !menuOpen && !activityPanel && !customizerOpen && !driving && !knockSeconds && <>
-        <div ref={crosshairRef} className={`gallery-crosshair${aimValid ? "" : " unavailable"}`} style={{ left: `${(aimPoint.current.x + 1) * 50}%`, top: `${(1 - aimPoint.current.y) * 50}%` }} aria-hidden="true">{aimValid ? "＋" : "×"}</div>
-        <p className="gallery-aim-hint">เลื่อนเมาส์หรือแตะเพื่อเล็ง · ลากเพื่อหมุนกล้อง · กด F หรือปุ่มยิง{!aimValid && <span>จุดนี้ยิงไม่ได้ — เลือกจุดเล็งใหม่</span>}</p>
-        <button className="gallery-fire button button-primary" disabled={!castReady || !aimValid || knockSeconds > 0} onClick={() => fireWandRef.current()}>{castReady ? "ยิงเวทมนตร์ · F" : "กำลังชาร์จ…"}{!teacher && wallet && ` · ${wallet.spells} คาถา`}</button>
+      {wandMode && !menuOpen && !activityPanel && !customizerOpen && !preview && !landscapeRequired && !driving && !knockSeconds && (teacher || trainSeat < 0) && <>
+        <div className="gallery-crosshair" data-state={!castReady ? "cooldown" : aimStatus} aria-hidden="true">
+          <i /><i /><i /><i />
+        </div>
+        <p className="gallery-aim-hint">
+          <span className="gallery-aim-mouse">{pointerLocked ? "เลื่อนเมาส์เพื่อเล็ง · คลิกซ้ายหรือ F เพื่อยิง · Esc ปล่อยเมาส์" : "ลากเพื่อเล็ง · กด F หรือปุ่มยิง"}</span>
+          <span className="gallery-aim-touch">ลากเพื่อเล็ง · แตะปุ่มยิง</span>
+          {aimStatus === "blocked" && <small>เล็งไม่ได้ในขณะนี้</small>}
+        </p>
+        <div className="gallery-aim-actions" role="group" aria-label="ควบคุมการเล็ง">
+          {!pointerLocked && typeof canvasRef.current?.requestPointerLock === "function" &&
+            <button type="button" className="button button-quiet gallery-aim-capture" onClick={captureWandMouse}>จับเมาส์</button>}
+          <button type="button" className="button button-quiet" onClick={() => { shoulderRef.current *= -1; }}>สลับไหล่</button>
+          <button type="button" className="button button-quiet" onClick={toggleWand}>เก็บไม้</button>
+        </div>
+        <button className="gallery-fire button button-primary" disabled={!castReady || aimStatus === "blocked"} onClick={() => fireWandRef.current()}>{castReady ? "ยิงเวทมนตร์" : "กำลังชาร์จ…"}{!teacher && wallet && ` · ${wallet.spells} คาถา`}</button>
       </>}
+      {hitFlash && !menuOpen && !activityPanel && !customizerOpen && !preview && !landscapeRequired &&
+        <span className="gallery-hit-marker" aria-label="ยิงโดน">×</span>}
       {cycle && cycle.status !== "off" && !menuOpen && !customizerOpen && !activityPanel && (
         <CycleHud cycle={cycle} student={!teacher} spells={wallet?.spells ?? 0}
           earned={cycleProgress.roundId === cycle.roundId ? cycleProgress.earned : 0}
