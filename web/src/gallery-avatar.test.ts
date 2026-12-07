@@ -97,4 +97,20 @@ describe("gallery avatar characters", () => {
     disposeAvatarCharacter(character);
     expect(geometries).toBe(7); expect(materials).toBe(7);
   });
+  test("the held wand follows the hand outside aiming and is hidden when unavailable", () => {
+    const character = createAvatarCharacter(defaultAvatarAppearance, true);
+    const wand = character.userData.wand as THREE.Group;
+    expect(wand.parent).toBe(character.getObjectByName("rightArm")!);
+    for (const [airborne, aiming] of [[false, false], [true, false], [false, true]]) {
+      animateAvatarCharacter(character, Math.PI / 2, 1, airborne, false, aiming, undefined, true);
+      expect(wand.visible).toBe(true);
+    }
+    animateAvatarCharacter(character, 0, 0, false, true, false, undefined, true);
+    expect(wand.visible).toBe(false);
+    animateAvatarCharacter(character, 0, 0, false, false, false, "broom", true);
+    expect(wand.visible).toBe(false);
+    animateAvatarCharacter(character, 0, 0, false, false, false, undefined, false);
+    expect(wand.visible).toBe(false);
+    disposeAvatarCharacter(character);
+  });
 });

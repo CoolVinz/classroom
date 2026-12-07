@@ -191,17 +191,21 @@ export function createAvatarCharacter(appearance: AvatarAppearance, withWand = f
   character.add(createBody(appearance));
   if (withWand) {
     const wand = new THREE.Group();
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.035, 0.5, 6), new THREE.MeshStandardMaterial({ color: "#6f452b", roughness: 0.7 }));
-    const crystal = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 6), new THREE.MeshStandardMaterial({ color: "#78f5ff", emissive: "#27d9eb", emissiveIntensity: 1.8 }));
-    crystal.position.y = 0.29; wand.add(handle, crystal); wand.position.set(0, -0.38, 0.12); wand.visible = false;
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.045, 0.54, 6), new THREE.MeshStandardMaterial({ color: "#754632", roughness: 0.7 }));
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.115), new THREE.MeshStandardMaterial({ color: "#78f5ff", emissive: "#27d9eb", emissiveIntensity: 1.8 }));
+    handle.position.y = 0.15;
+    crystal.position.y = 0.48; wand.add(handle, crystal);
+    wand.position.set(0.018, -0.52, 0.075); wand.rotation.x = 1.98; wand.visible = false;
     character.userData.limbs[3].add(wand); character.userData.wand = wand;
   }
   return character;
 }
 
-export function animateAvatarCharacter(character: THREE.Group, phase: number, walking: number, airborne: boolean, knocked = false, aiming = false, vehicle?: VehicleKind) {
+export function animateAvatarCharacter(character: THREE.Group, phase: number, walking: number, airborne: boolean, knocked = false, aiming = false, vehicle?: VehicleKind, wandHeld = aiming) {
   const swing = Math.sin(phase) * 0.65 * walking;
   const [leftLeg, rightLeg, leftArm, rightArm] = character.userData.limbs as THREE.Group[];
+  const wand = character.userData.wand as THREE.Group | undefined;
+  if (wand) wand.visible = wandHeld && !knocked && !vehicle;
   character.rotation.x = 0;
   if (knocked) {
     leftLeg.rotation.set(0, 0, 0); rightLeg.rotation.set(0, 0, 0);
@@ -218,10 +222,9 @@ export function animateAvatarCharacter(character: THREE.Group, phase: number, wa
     leftLeg.rotation.set(vehicle ? -1.15 : airborne ? -0.25 : swing, 0, 0);
     rightLeg.rotation.set(vehicle ? -1.15 : airborne ? 0.25 : -swing, 0, 0);
     leftArm.rotation.set(airborne || vehicle ? -0.9 : -swing, 0, 0);
-    rightArm.rotation.set(aiming ? -1.1 : airborne || vehicle ? -0.9 : swing, 0, aiming ? -0.35 : 0);
+    rightArm.rotation.set(aiming ? -1.1 : airborne || vehicle ? -0.9 : wandHeld ? -0.38 + swing * 0.35 : swing,
+      0, aiming ? 0.22 : wandHeld ? 0.18 : 0);
   }
-  const wand = character.userData.wand as THREE.Group | undefined;
-  if (wand) wand.visible = aiming;
 }
 
 export function disposeAvatarCharacter(character: THREE.Object3D) {

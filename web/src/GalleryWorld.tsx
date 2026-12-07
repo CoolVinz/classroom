@@ -38,13 +38,14 @@ const initialModelAdjustment: ModelAdjustment = { yaw: 0, tilt: 0, size: 100 };
 const pageSize = 40;
 type GalleryAccessStudent = { studentId: string; accountLinked: boolean; displayName: string; studentNumber: number | null; requiredAssignmentId: string | null; requiredAssignmentTitle: string | null; hasSubmission: boolean; approved: boolean; entryAllowed: boolean };
 type GalleryAccess = { mode: "submission" | "approval"; requiredAssignmentId: string | null; requiredAssignmentTitle: string | null; students: GalleryAccessStudent[] };
-type Avatar = AvatarAppearance & { displayName: string; role: string; x: number; z: number; rotation: number; sequence?: number; jump?: number; movementEpoch?: number; knocked?: boolean; knockCause?: string; respawnAt?: number; protectedUntil?: number; wantedCount?: number; wantedSince?: number; jailedUntil?: number; trainSeat?: number; vehicleId?: string };
+type Avatar = AvatarAppearance & { displayName: string; role: string; x: number; z: number; rotation: number; sequence?: number; jump?: number; movementEpoch?: number; knocked?: boolean; knockCause?: string; respawnAt?: number; protectedUntil?: number; wantedCount?: number; wantedSince?: number; jailedUntil?: number; trainSeat?: number; vehicleId?: string; wandEquipped?: boolean };
 type VehicleAvailability = Pick<VehicleState, "id" | "kind" | "revision" | "driverId" | "rental" | "hitLimit" | "hitsRemaining" | "fuelCapacity" | "fuelRemaining" | "landing"> & { driverName?: string };
 type GalleryMenu = "menu" | "tools" | "settings";
 type Activity = "" | "portal" | "shop" | "depot";
 type BoltVisual = { group: THREE.Group; trail: THREE.Line; target: THREE.Vector3 };
 type PresentView = { x: number; z: number; expiresAt: number };
 type SantaView = { enabled: boolean; x: number; z: number; rotation: number };
+const appearanceFields = Object.keys(defaultAvatarAppearance) as (keyof AvatarAppearance)[];
 
 function apiPath(classroomId: string, suffix = "") { return `/classrooms/${classroomId}/gallery${suffix}`; }
 function colorFor(value: string) { let hash = 0; for (const ch of value) hash = (hash * 31 + ch.charCodeAt(0)) | 0; return new THREE.Color().setHSL((Math.abs(hash) % 360) / 360, 0.48, 0.56); }
@@ -152,6 +153,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const [knockCause, setKnockCause] = useState("wand");
   const roomRef = useRef<any>(null);
   const wandRef = useRef(false);
+  const wandEquipmentRequest = useRef<string | null>(null);
   const knockedRef = useRef(false);
   const fireWandRef = useRef<() => void>(() => {});
   const lastKnockSecond = useRef(-1);
@@ -185,7 +187,15 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const canvas = canvasRef.current;
     if (canvas && document.pointerLockElement === canvas) document.exitPointerLock();
   }, []);
+  const clearWand = useCallback(() => {
+    wandEquipmentRequest.current = null;
+    wandRef.current = false;
+    setWandMode(false);
+    stopDesktopAim();
+  }, [stopDesktopAim]);
   const toggleWand = useCallback(() => {
+    const room = roomRef.current;
+    if (!room?.connection?.isOpen) return;
     const equip = !wandRef.current;
     if (equip && (!canEquipWandRef.current || knockedRef.current || drivingRef.current ||
         (!teacher && trainSeatRef.current >= 0))) return;
@@ -194,10 +204,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     setWandMode(equip);
     setSelected(null);
     setActiveMenu(null);
+    const requestId = crypto.randomUUID();
+    wandEquipmentRequest.current = requestId;
+    room.send("wand-equipment", { requestId, equipped: equip });
   }, [stopDesktopAim, teacher]);
   useEffect(() => {
-    if (!canEquipWand) setWandMode(false);
-  }, [canEquipWand]);
+    if (!canEquipWand) clearWand();
+  }, [canEquipWand, clearWand]);
   useEffect(() => {
     if (activityPanel && activity !== activityPanel) {
       setActivityPanel(""); setShopPrices(null); setQuote(null);
@@ -366,12 +379,12 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     }
     const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 800);
     const avatarMeshes = new Map<string, THREE.Group>();
-    const syncAppearance = (avatar: THREE.Group, value: AvatarAppearance, withWand: boolean) => {
-      const signature = JSON.stringify([value, withWand]);
+    const syncAppearance = (avatar: THREE.Group, value: AvatarAppearance) => {
+      const signature = JSON.stringify(appearanceFields.map((field) => value[field]));
       if (avatar.userData.appearance === signature) return;
       const previous = avatar.userData.character as THREE.Group | undefined;
       if (previous) { avatar.remove(previous); disposeAvatarCharacter(previous); }
-      const character = createAvatarCharacter(value, withWand); avatar.add(character);
+      const character = createAvatarCharacter(value, true); avatar.add(character);
       avatar.userData.character = character; avatar.userData.appearance = signature;
     };
     const modelMeshes = new Map<string, THREE.Group>();
@@ -896,7 +909,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       for (const id of loadedModels.keys()) evictModel(id);
       cancelAnimationFrame(frame); window.clearTimeout(cooldownTimer); window.clearTimeout(hitTimer); castReadyAt.current = 0;
       setCastReady(true); setHitFlash(false); setPointerLocked(false); fireWandRef.current = () => {};
-      modelAbort.abort(); activeModelLoad?.controller.abort(); room?.leave(); roomRef.current = null; onBlur(); observer.disconnect();
+      modelAbort.abort(); activeModelLoad?.controller.abort(); room?.leave(); roomRef.current = null; clearWand(); onBlur(); observer.disconnect();
       scene.traverse((object) => { const mesh = object as THREE.Mesh; mesh.geometry?.dispose?.(); const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []; materials.forEach((material) => material.dispose()); });
       cycleVisuals.dispose();
       renderer.dispose(); renderer.forceContextLoss(); textures.forEach((texture) => texture.dispose()); avatarMeshes.clear(); boltMeshes.current.clear(); effectMeshes.current = [];
@@ -914,10 +927,17 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (!alive) { void room.leave(); return; }
       roomRef.current = room;
       setError("");
-      room.onLeave((code: number) => { if (alive) { onBlur(); setPreview(null); drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null); setActivity(""); if (code === 4403) { setEnabled(false); setManifest(null); setError("ครูหยุดโลกเสมือนสำหรับนักเรียนแล้ว"); return; } if (code === 4003 && !teacher) { initialized = false; setOnline(0); setEnabled(false); setManifest(null); setError("สิทธิ์เข้าโลกเปลี่ยนแล้ว กรุณาตรวจสอบงานล่าสุดหรือรอครูอนุมัติในหน้าห้องเรียน"); return; } initialized = false; setOnline(0); setError("การเชื่อมต่อโลกเสมือนสิ้นสุด กรุณาออกแล้วเข้าใหม่"); } });
+      room.onLeave((code: number) => { if (alive) { clearWand(); onBlur(); setPreview(null); drivingRef.current = ""; drivingKindRef.current = ""; setDriving(""); setVehicleNearby(""); setVehicles(null); setActivity(""); if (code === 4403) { setEnabled(false); setManifest(null); setError("ครูหยุดโลกเสมือนสำหรับนักเรียนแล้ว"); return; } if (code === 4003 && !teacher) { initialized = false; setOnline(0); setEnabled(false); setManifest(null); setError("สิทธิ์เข้าโลกเปลี่ยนแล้ว กรุณาตรวจสอบงานล่าสุดหรือรอครูอนุมัติในหน้าห้องเรียน"); return; } initialized = false; setOnline(0); setError("การเชื่อมต่อโลกเสมือนสิ้นสุด กรุณาออกแล้วเข้าใหม่"); } });
       room.onMessage("gallery-refresh", () => { void load().catch((reason) => setError(reason instanceof Error ? reason.message : "โหลดผลงานใหม่ไม่สำเร็จ")); });
+      room.onMessage("wand-equipment-result", ({ requestId, ok, equipped }: { requestId: string; ok: boolean; equipped: boolean }) => {
+        if (requestId !== wandEquipmentRequest.current) return;
+        wandEquipmentRequest.current = null;
+        if (!equipped) clearWand();
+        if (!ok) setGiftMessage("ถือไม้กายสิทธิ์ไม่ได้ในขณะนี้");
+      });
       room.onMessage("cast-result", ({ ok, spells }: { ok: boolean; spells?: number }) => {
         if (typeof spells === "number") setWallet((prior) => prior && { ...prior, spells });
+        if (spells === 0) clearWand();
         if (!ok) setGiftMessage("ยิงไม่ได้ในขณะนี้");
         else if (spells === 0) setGiftMessage("ใช้เวทมนตร์ครบแล้ว ซื้อไม้กายสิทธิ์ใหม่ที่ร้านค้าแต้มได้");
       });
@@ -1134,7 +1154,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
             avatar.userData.walkPhase = 0; avatar.userData.walking = 0; avatar.userData.jumpTime = -Infinity;
             const label = new THREE.Sprite(new THREE.SpriteMaterial({ map: labelTexture(player.role === "teacher" || player.role === "owner" ? `ครู ${player.displayName}` : player.displayName), transparent: true })); label.scale.set(2.6, 0.5, 1); label.position.y = avatarNameLabelY; avatar.add(label); avatar.userData.label = label; scene.add(avatar); avatarMeshes.set(id, avatar);
           }
-          syncAppearance(avatar, id === room.sessionId ? appearanceRef.current : player, id === room.sessionId);
+          syncAppearance(avatar, id === room.sessionId ? appearanceRef.current : player);
           avatar.userData.target = { x: player.x, z: player.z, rotation: player.rotation };
           avatar.userData.role = player.role;
           avatar.userData.trainSeat = player.trainSeat ?? -1;
@@ -1149,6 +1169,8 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           const character=avatar.userData.character as THREE.Group|undefined;
           if (character) { character.rotation.z = player.knocked ? -Math.PI/2 : 0; character.position.y = player.knocked ? 0.35 : 0; }
           avatar.userData.knocked = player.knocked;
+          avatar.userData.wandHeld = player.wandEquipped && !player.jailedUntil &&
+            (player.role !== "student" || avatar.userData.trainSeat < 0);
           if (id === room.sessionId) {
             const nextSeat = player.trainSeat ?? -1;
             trainSeatRef.current = nextSeat; setTrainSeat((current) => current === nextSeat ? current : nextSeat);
@@ -1157,7 +1179,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
               onBlur();
               if (mounted) {
                 yaw = 0;
-                setWandMode(false);
+                clearWand();
                 setActivityPanel("");
               }
               drivingRef.current = mounted;
@@ -1337,7 +1359,11 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         avatar.userData.walking += (Math.min(1, speed / 4) - avatar.userData.walking) * (1 - Math.exp(-15 * dt));
         avatar.userData.walkPhase += Math.min(speed, 5) * dt * 2.4;
         const character = avatar.userData.character as THREE.Group | undefined;
-        if (character) animateAvatarCharacter(character, avatar.userData.walkPhase, avatar.userData.knocked ? 0 : avatar.userData.walking, height > 0, avatar.userData.knocked, self && aiming, driven?.state.kind);
+        const wandHeld = self
+          ? wandRef.current && canEquipWandRef.current && !knockedRef.current && (teacher || seat < 0)
+          : Boolean(avatar.userData.wandHeld);
+        if (character) animateAvatarCharacter(character, avatar.userData.walkPhase, avatar.userData.knocked ? 0 : avatar.userData.walking,
+          height > 0, avatar.userData.knocked, self && aiming, driven?.state.kind, wandHeld);
         if (avatar.userData.shield && avatar.userData.shieldExpires <= Date.now()) { avatar.remove(avatar.userData.shield); avatar.userData.shield.geometry.dispose(); (avatar.userData.shield.material as THREE.Material).dispose(); avatar.userData.shield = null; }
       }
       if (active && !drivingRef.current && time - lastSend > 100) {
@@ -1398,7 +1424,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     updateOrientation();
     frame = requestAnimationFrame(render);
     return () => { modelAbort.abort(); cleanup(); };
-  }, [classroomId, config, Boolean(manifest), load, teacher, touchDevice, stopDesktopAim, toggleWand]);
+  }, [classroomId, config, Boolean(manifest), load, teacher, touchDevice, stopDesktopAim, toggleWand, clearWand]);
 
   async function setWorld(value: boolean) {
     if (!value && !window.confirm("หยุดโลกสำหรับนักเรียน? นักเรียนที่กำลังเข้าชมจะถูกตัดการเชื่อมต่อ ผลงานและการถูกใจจะยังอยู่ ครูยังเข้าชมได้")) return;
