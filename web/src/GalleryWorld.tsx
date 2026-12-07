@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import * as THREE from "three";
 import { Client } from "@colyseus/sdk";
 import { api } from "./api";
@@ -132,6 +132,9 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const trainSeatRef = useRef(-1);
   const lastSavedTrainSettings = useRef<TrainSettings | null>(null);
   const [wandMode, setWandMode] = useState(false);
+  const [desktopAiming, setDesktopAiming] = useState(false);
+  const desktopAimRef = useRef(false);
+  const [touchDevice] = useState(() => window.matchMedia("(pointer: coarse)").matches);
   const [aimStatus, setAimStatus] = useState<"blocked" | "ready" | "target">("blocked");
   const [pointerLocked, setPointerLocked] = useState(false);
   const [hitFlash, setHitFlash] = useState(false);
@@ -176,6 +179,12 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   const canEquipWandRef = useRef(canEquipWand);
   canEquipWandRef.current = canEquipWand;
   activityPanelRef.current = Boolean(activityPanel);
+  const stopDesktopAim = useCallback(() => {
+    desktopAimRef.current = false;
+    setDesktopAiming(false);
+    const canvas = canvasRef.current;
+    if (canvas && document.pointerLockElement === canvas) document.exitPointerLock();
+  }, []);
   useEffect(() => {
     if (!canEquipWand) setWandMode(false);
   }, [canEquipWand]);
@@ -190,9 +199,9 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const onFullscreenChange = () => { if (!document.fullscreenElement) { setImmersive(false); unlockGalleryOrientation(); } };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      if (document.pointerLockElement === canvasRef.current && canvasRef.current) {
+      if (desktopAimRef.current) {
         event.preventDefault();
-        document.exitPointerLock();
+        stopDesktopAim();
         return;
       }
       if (performance.now() - pointerReleasedAt.current < 150) return;
@@ -205,20 +214,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     document.addEventListener("fullscreenchange", onFullscreenChange);
     window.addEventListener("keydown", onKeyDown);
     return () => { document.removeEventListener("fullscreenchange", onFullscreenChange); window.removeEventListener("keydown", onKeyDown); };
-  }, [activeMenu]);
+  }, [activeMenu, stopDesktopAim]);
   useEffect(() => () => { window.setTimeout(() => {
     if (document.querySelector(".gallery-shell")) return;
     document.documentElement.classList.remove("gallery-immersive");
     unlockGalleryOrientation();
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
   }, 0); }, []);
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (canvas && document.pointerLockElement === canvas && (!wandMode || menuOpen || activityPanel ||
-        preview || customizerOpen || driving || knockSeconds || landscapeRequired || (!teacher && trainSeat >= 0))) {
-      document.exitPointerLock();
-    }
-  }, [wandMode, menuOpen, activityPanel, preview, customizerOpen, driving, knockSeconds, landscapeRequired, teacher, trainSeat]);
   useEffect(() => {
     if (!knockSeconds) return;
     const timer = window.setInterval(() => {
@@ -321,7 +323,6 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !manifest || !config) return;
-    const touchDevice = window.matchMedia("(pointer: coarse)").matches;
     let renderer: THREE.WebGLRenderer;
     try { renderer = new THREE.WebGLRenderer({ canvas, antialias: false }); }
     catch { setError("อุปกรณ์นี้ไม่รองรับการแสดงโลกสามมิติ"); return; }
@@ -666,8 +667,9 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     let activePointer: number | null = null, dragged = false, lastX = 0, lastY = 0, startX = 0, startY = 0, yaw = 0, cameraPitch = 0.34;
     let aimBlend = 0, cameraShoulder = shoulderRef.current, hadPointerLock = false;
     const look = (dx: number, dy: number) => {
-      yaw -= dx * (wandRef.current ? 0.0035 : 0.005);
-      cameraPitch = THREE.MathUtils.clamp(cameraPitch + dy * (wandRef.current ? 0.0025 : -0.003), 0.08, 0.85);
+      const aiming = canAim();
+      yaw -= dx * (aiming ? 0.0035 : 0.005);
+      cameraPitch = THREE.MathUtils.clamp(cameraPitch + dy * (aiming ? 0.0025 : -0.003), 0.08, 0.85);
     };
     const cancelPointer = () => {
       const captured = activePointer; activePointer = null; dragged = false;
@@ -678,7 +680,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       const key = event.key.toLowerCase();
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (menuOpenRef.current || activityPanelRef.current || customizerOpenRef.current || target?.matches("input, textarea, select") || (key === " " && target?.matches("button")) || target?.isContentEditable) return;
-      if (wandRef.current && (key === "f" || key === "v")) {
+      if (canAim() && (key === "f" || key === "v")) {
         event.preventDefault();
         if (!event.repeat) {
           if (key === "f") fireWandRef.current();
@@ -697,18 +699,42 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const keyUp = (event: KeyboardEvent) => keys.delete(event.key.toLowerCase());
     const onBlur = () => {
       keys.clear(); resetTouchJoystick(touchKnobRef.current, touchRef.current); jumpRef.current = false; liftRef.current = 0; cancelPointer();
-      if (document.pointerLockElement === canvas) document.exitPointerLock();
+      stopDesktopAim();
       setAimStatus("blocked");
     };
     const onPointerLockChange = () => {
       const locked = document.pointerLockElement === canvas;
+      if (locked && !canAim()) { document.exitPointerLock(); return; }
       if (locked || hadPointerLock) cancelPointer();
-      if (hadPointerLock && !locked) { pointerReleasedAt.current = performance.now(); keys.clear(); jumpRef.current = false; }
+      if (hadPointerLock && !locked) {
+        pointerReleasedAt.current = performance.now();
+        stopDesktopAim();
+      }
       hadPointerLock = locked;
       setPointerLocked(locked);
     };
     const onMouseLook = (event: MouseEvent) => {
       if (document.pointerLockElement === canvas && canAim()) look(event.movementX, event.movementY);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (touchDevice || !canUseWand()) return;
+      if (event.button === 0 && document.pointerLockElement === canvas) {
+        fireWandRef.current();
+      } else if (event.button === 2) {
+        event.preventDefault();
+        cancelPointer();
+        if (desktopAimRef.current) { stopDesktopAim(); return; }
+        desktopAimRef.current = true;
+        setDesktopAiming(true);
+        setAimStatus("blocked");
+        setSelected(null);
+        canvas.focus({ preventScroll: true });
+        try { void Promise.resolve(canvas.requestPointerLock?.()).catch(() => {}); }
+        catch { /* Drag-to-look remains available. */ }
+      }
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (!touchDevice && canUseWand() && event.button === 2) event.preventDefault();
     };
     const updateOrientation = () => {
       const required = touchDevice && window.innerHeight > window.innerWidth;
@@ -717,11 +743,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (required) onBlur();
     };
     const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0 || viewObstructed() || activePointer !== null) return;
-      if (document.pointerLockElement === canvas) {
-        if (event.pointerType === "mouse") fireWandRef.current();
-        return;
-      }
+      if (event.button !== 0 || viewObstructed() || activePointer !== null || document.pointerLockElement === canvas) return;
       activePointer = event.pointerId; dragged = false; lastX = startX = event.clientX; lastY = startY = event.clientY;
       canvas.setPointerCapture(event.pointerId);
     };
@@ -735,7 +757,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (activePointer !== event.pointerId) return;
       const tapped = !dragged && Math.hypot(event.clientX - startX, event.clientY - startY) < 5;
       cancelPointer();
-      if (!tapped || viewObstructed() || drivingRef.current || wandRef.current) return;
+      if (!tapped || viewObstructed() || drivingRef.current || canAim()) return;
       const point = canvasAimPoint(event.clientX, event.clientY, canvas.getBoundingClientRect()); pointer.set(point.x, point.y);
       camera.updateMatrixWorld(); raycaster.setFromCamera(pointer, camera);
       const hit = raycaster.intersectObjects([...loadedModels.values()].map((model) => model.object), true)[0];
@@ -753,9 +775,10 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     let lastAimCheck = 0, cooldownTimer: number | undefined, hitTimer: number | undefined;
     const viewObstructed = () => Boolean(previewRef.current || menuOpenRef.current || activityPanelRef.current ||
       customizerOpenRef.current || document.hidden || landscapeRequiredRef.current);
-    const canAim = () => Boolean(wandRef.current && canEquipWandRef.current && initialized && room?.connection?.isOpen &&
+    const canUseWand = () => Boolean(wandRef.current && canEquipWandRef.current && initialized && room?.connection?.isOpen &&
       !viewObstructed() && (touchDevice || document.hasFocus()) && !knockedRef.current && !drivingRef.current &&
       (teacher || trainSeatRef.current < 0));
+    const canAim = () => (touchDevice || desktopAimRef.current) && canUseWand();
     const currentAim = () => {
       if (!canAim()) return null;
       const players = room.state.players as ReadonlyMap<string, Avatar>;
@@ -864,6 +887,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       setActivity("");
       window.removeEventListener("keydown", keyDown); window.removeEventListener("keyup", keyUp); window.removeEventListener("blur", onBlur); window.removeEventListener("resize", updateOrientation); window.removeEventListener("orientationchange", updateOrientation); screen.orientation?.removeEventListener("change", updateOrientation); document.removeEventListener("visibilitychange", onVisibilityChange); unlockGalleryOrientation();
       document.removeEventListener("pointerlockchange", onPointerLockChange); document.removeEventListener("mousemove", onMouseLook);
+      canvas.removeEventListener("mousedown", onMouseDown); canvas.removeEventListener("contextmenu", onContextMenu);
       canvas.removeEventListener("pointerdown", onPointerDown); canvas.removeEventListener("pointermove", onPointerMove); canvas.removeEventListener("pointerup", onPointerUp); canvas.removeEventListener("pointercancel", onPointerCancel); canvas.removeEventListener("lostpointercapture", onPointerCancel);
     };
     const ticketRequest = galleryTicketRequest(classroomId);
@@ -1313,7 +1337,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       if (Math.abs(aimBlend - Number(aiming)) < 0.001) aimBlend = Number(aiming);
       cameraShoulder = THREE.MathUtils.lerp(cameraShoulder, shoulderRef.current, cameraBlend);
       frameWandCamera(camera, { x: visual.x, y: viewHeight, z: visual.z }, cameraYaw, cameraPitch, aimBlend, cameraShoulder);
-      if (!aiming && document.pointerLockElement === canvas) document.exitPointerLock();
+      if (!aiming && desktopAimRef.current) stopDesktopAim();
       if (time - lastAimCheck >= 100) {
         lastAimCheck = time;
         const aim = currentAim();
@@ -1351,12 +1375,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     };
     canvas.addEventListener("pointerdown", onPointerDown); canvas.addEventListener("pointermove", onPointerMove); canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("pointercancel", onPointerCancel); canvas.addEventListener("lostpointercapture", onPointerCancel);
+    canvas.addEventListener("mousedown", onMouseDown); canvas.addEventListener("contextmenu", onContextMenu);
     document.addEventListener("pointerlockchange", onPointerLockChange); document.addEventListener("mousemove", onMouseLook);
     window.addEventListener("keydown", keyDown); window.addEventListener("keyup", keyUp); window.addEventListener("blur", onBlur); window.addEventListener("resize", updateOrientation); window.addEventListener("orientationchange", updateOrientation); screen.orientation?.addEventListener("change", updateOrientation); document.addEventListener("visibilitychange", onVisibilityChange);
     updateOrientation();
     frame = requestAnimationFrame(render);
     return () => { modelAbort.abort(); cleanup(); };
-  }, [classroomId, config, Boolean(manifest), load, teacher]);
+  }, [classroomId, config, Boolean(manifest), load, teacher, touchDevice, stopDesktopAim]);
 
   async function setWorld(value: boolean) {
     if (!value && !window.confirm("หยุดโลกสำหรับนักเรียน? นักเรียนที่กำลังเข้าชมจะถูกตัดการเชื่อมต่อ ผลงานและการถูกใจจะยังอยู่ ครูยังเข้าชมได้")) return;
@@ -1484,20 +1509,12 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const patrol = await api<PatrolSettings>(apiPath(classroomId, "/patrol"), { method: "PUT", body: JSON.stringify(settings) });
     setManifest((current) => current?.classroomId === classroomId ? { ...current, patrol } : current);
   }
-  function captureWandMouse(event: ReactMouseEvent<HTMLButtonElement>) {
-    const canvas = canvasRef.current;
-    if (!canvas?.requestPointerLock || !roomRef.current?.connection?.isOpen ||
-        window.matchMedia("(pointer: coarse)").matches || (event.nativeEvent as PointerEvent).pointerType === "touch") return;
-    canvas.focus({ preventScroll: true });
-    try { void Promise.resolve(canvas.requestPointerLock()).catch(() => {}); }
-    catch { /* Drag-to-look remains available. */ }
-  }
-  function toggleWand(event: ReactMouseEvent<HTMLButtonElement>) {
+  function toggleWand() {
     if (!wandMode && (knockSeconds || driving || (!teacher && trainSeatRef.current >= 0) || !canEquipWand)) return;
+    stopDesktopAim();
     setWandMode((value) => !value);
     setSelected(null);
     setActiveMenu(null);
-    if (!wandMode) captureWandMouse(event);
   }
   function vehicleCommand(action: "reset" | "enter" | "exit", id: string) {
     const room = roomRef.current;
@@ -1592,6 +1609,8 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   }
   const nearbyAction = activity === "portal" ? "วาร์ปไปพื้นที่สุ่ม" : activity === "shop" ? "เปิดร้านค้าแต้ม" : "เลือกยานพาหนะ";
   const activeRide = driving ? vehicles?.find((vehicle) => vehicle.id === drivingRef.current) : undefined;
+  const showWandControls = wandMode && canEquipWand && !menuOpen && !activityPanel && !customizerOpen && !preview &&
+    !landscapeRequired && !driving && !knockSeconds && (teacher || trainSeat < 0);
 
   if (enabled === false && !teacher) return <main className="public-lesson-page"><section className="panel"><h2>โลกเสมือนยังไม่พร้อม</h2><p>{error || "กรุณากลับไปยังห้องเรียนแล้วลองอีกครั้ง."}</p><a href="/">กลับไปห้องเรียน</a></section></main>;
   return <>
@@ -1786,18 +1805,17 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           : <span>{wallet ? "ซื้อใบขับขี่ที่ร้านค้าแต้มก่อนเริ่มขับ" : "กำลังโหลดใบขับขี่…"}</span>}
         {(activityMessage || activityPending) && <small role="status">{activityPending ? "กำลังดำเนินการ…" : activityMessage}</small>}
       </section>}
-      {wandMode && !menuOpen && !activityPanel && !customizerOpen && !preview && !landscapeRequired && !driving && !knockSeconds && (teacher || trainSeat < 0) && <>
+      {showWandControls && !touchDevice && !desktopAiming && <p className="gallery-aim-hint">คลิกขวาในโลกเพื่อเล็ง</p>}
+      {showWandControls && (touchDevice || desktopAiming) && <>
         <div className="gallery-crosshair" data-state={!castReady ? "cooldown" : aimStatus} aria-hidden="true">
           <i /><i /><i /><i />
         </div>
         <p className="gallery-aim-hint">
-          <span className="gallery-aim-mouse">{pointerLocked ? "เลื่อนเมาส์เพื่อเล็ง · คลิกซ้ายหรือ F เพื่อยิง · Esc ปล่อยเมาส์" : "ลากเพื่อเล็ง · กด F หรือปุ่มยิง"}</span>
+          <span className="gallery-aim-mouse">{pointerLocked ? "คลิกซ้ายหรือ F เพื่อยิง · คลิกขวาหรือ Esc เพื่อเลิกเล็ง" : "ลากเพื่อเล็ง · กด F เพื่อยิง · คลิกขวาหรือ Esc เพื่อเลิกเล็ง"}</span>
           <span className="gallery-aim-touch">ลากเพื่อเล็ง · แตะปุ่มยิง</span>
           {aimStatus === "blocked" && <small>เล็งไม่ได้ในขณะนี้</small>}
         </p>
         <div className="gallery-aim-actions" role="group" aria-label="ควบคุมการเล็ง">
-          {!pointerLocked && typeof canvasRef.current?.requestPointerLock === "function" &&
-            <button type="button" className="button button-quiet gallery-aim-capture" onClick={captureWandMouse}>จับเมาส์</button>}
           <button type="button" className="button button-quiet" onClick={() => { shoulderRef.current *= -1; }}>สลับไหล่</button>
           <button type="button" className="button button-quiet" onClick={toggleWand}>เก็บไม้</button>
         </div>
