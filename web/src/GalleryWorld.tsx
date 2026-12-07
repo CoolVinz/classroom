@@ -185,6 +185,16 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const canvas = canvasRef.current;
     if (canvas && document.pointerLockElement === canvas) document.exitPointerLock();
   }, []);
+  const toggleWand = useCallback(() => {
+    const equip = !wandRef.current;
+    if (equip && (!canEquipWandRef.current || knockedRef.current || drivingRef.current ||
+        (!teacher && trainSeatRef.current >= 0))) return;
+    wandRef.current = equip;
+    stopDesktopAim();
+    setWandMode(equip);
+    setSelected(null);
+    setActiveMenu(null);
+  }, [stopDesktopAim, teacher]);
   useEffect(() => {
     if (!canEquipWand) setWandMode(false);
   }, [canEquipWand]);
@@ -680,6 +690,13 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
       const key = event.key.toLowerCase();
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (menuOpenRef.current || activityPanelRef.current || customizerOpenRef.current || target?.matches("input, textarea, select") || (key === " " && target?.matches("button")) || target?.isContentEditable) return;
+      if (key === "g" && !touchDevice && !event.isComposing && !event.defaultPrevented &&
+          !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+          canEquipWandRef.current && !viewObstructed() && document.hasFocus()) {
+        event.preventDefault();
+        if (!event.repeat) toggleWand();
+        return;
+      }
       if (canAim() && (key === "f" || key === "v")) {
         event.preventDefault();
         if (!event.repeat) {
@@ -1381,7 +1398,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     updateOrientation();
     frame = requestAnimationFrame(render);
     return () => { modelAbort.abort(); cleanup(); };
-  }, [classroomId, config, Boolean(manifest), load, teacher, touchDevice, stopDesktopAim]);
+  }, [classroomId, config, Boolean(manifest), load, teacher, touchDevice, stopDesktopAim, toggleWand]);
 
   async function setWorld(value: boolean) {
     if (!value && !window.confirm("หยุดโลกสำหรับนักเรียน? นักเรียนที่กำลังเข้าชมจะถูกตัดการเชื่อมต่อ ผลงานและการถูกใจจะยังอยู่ ครูยังเข้าชมได้")) return;
@@ -1509,13 +1526,6 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
     const patrol = await api<PatrolSettings>(apiPath(classroomId, "/patrol"), { method: "PUT", body: JSON.stringify(settings) });
     setManifest((current) => current?.classroomId === classroomId ? { ...current, patrol } : current);
   }
-  function toggleWand() {
-    if (!wandMode && (knockSeconds || driving || (!teacher && trainSeatRef.current >= 0) || !canEquipWand)) return;
-    stopDesktopAim();
-    setWandMode((value) => !value);
-    setSelected(null);
-    setActiveMenu(null);
-  }
   function vehicleCommand(action: "reset" | "enter" | "exit", id: string) {
     const room = roomRef.current;
     if (!room?.connection?.isOpen || !vehicles) return;
@@ -1609,8 +1619,10 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
   }
   const nearbyAction = activity === "portal" ? "วาร์ปไปพื้นที่สุ่ม" : activity === "shop" ? "เปิดร้านค้าแต้ม" : "เลือกยานพาหนะ";
   const activeRide = driving ? vehicles?.find((vehicle) => vehicle.id === drivingRef.current) : undefined;
-  const showWandControls = wandMode && canEquipWand && !menuOpen && !activityPanel && !customizerOpen && !preview &&
-    !landscapeRequired && !driving && !knockSeconds && (teacher || trainSeat < 0);
+  const showPlayControls = !menuOpen && !activityPanel && !customizerOpen && !preview &&
+    !landscapeRequired && !driving && !knockSeconds;
+  const showWandButton = showPlayControls && canEquipWand && (teacher || trainSeat < 0);
+  const showAimControls = showWandButton && wandMode && (touchDevice || desktopAiming);
 
   if (enabled === false && !teacher) return <main className="public-lesson-page"><section className="panel"><h2>โลกเสมือนยังไม่พร้อม</h2><p>{error || "กรุณากลับไปยังห้องเรียนแล้วลองอีกครั้ง."}</p><a href="/">กลับไปห้องเรียน</a></section></main>;
   return <>
@@ -1805,21 +1817,32 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
           : <span>{wallet ? "ซื้อใบขับขี่ที่ร้านค้าแต้มก่อนเริ่มขับ" : "กำลังโหลดใบขับขี่…"}</span>}
         {(activityMessage || activityPending) && <small role="status">{activityPending ? "กำลังดำเนินการ…" : activityMessage}</small>}
       </section>}
-      {showWandControls && !touchDevice && !desktopAiming && <p className="gallery-aim-hint">คลิกขวาในโลกเพื่อเล็ง</p>}
-      {showWandControls && (touchDevice || desktopAiming) && <>
+      {showWandButton && <div className="gallery-aim-actions" role="group" aria-label="ควบคุมไม้กายสิทธิ์">
+        {showAimControls && <button type="button" className="button button-quiet" aria-keyshortcuts={touchDevice ? undefined : "V"}
+          onClick={() => { shoulderRef.current *= -1; }}>สลับไหล่{!touchDevice && <kbd aria-hidden="true">V</kbd>}</button>}
+        <button type="button" className="button button-quiet gallery-wand-toggle" aria-pressed={wandMode}
+          aria-keyshortcuts={touchDevice ? undefined : "G"} onClick={toggleWand}>
+          {wandMode ? "เก็บไม้" : "ถือไม้"}{!touchDevice && <kbd aria-hidden="true">G</kbd>}
+        </button>
+      </div>}
+      {showPlayControls && !touchDevice && !showAimControls && (trainSeat < 0 || (showWandButton && wandMode)) &&
+        <p className="gallery-aim-hint">
+          {showWandButton && wandMode && "คลิกขวาในโลกเพื่อเล็ง"}
+          {trainSeat < 0 && `${showWandButton && wandMode ? " · " : ""}เดินด้วย WASD หรือปุ่มลูกศร`}
+        </p>}
+      {showAimControls && <>
         <div className="gallery-crosshair" data-state={!castReady ? "cooldown" : aimStatus} aria-hidden="true">
           <i /><i /><i /><i />
         </div>
         <p className="gallery-aim-hint">
-          <span className="gallery-aim-mouse">{pointerLocked ? "คลิกซ้ายหรือ F เพื่อยิง · คลิกขวาหรือ Esc เพื่อเลิกเล็ง" : "ลากเพื่อเล็ง · กด F เพื่อยิง · คลิกขวาหรือ Esc เพื่อเลิกเล็ง"}</span>
+          <span className="gallery-aim-mouse">{pointerLocked ? "คลิกซ้ายหรือ F ยิง" : "ลากเพื่อเล็ง · F ยิง"} · คลิกขวาหรือ Esc เลิกเล็ง · G เก็บไม้</span>
           <span className="gallery-aim-touch">ลากเพื่อเล็ง · แตะปุ่มยิง</span>
           {aimStatus === "blocked" && <small>เล็งไม่ได้ในขณะนี้</small>}
         </p>
-        <div className="gallery-aim-actions" role="group" aria-label="ควบคุมการเล็ง">
-          <button type="button" className="button button-quiet" onClick={() => { shoulderRef.current *= -1; }}>สลับไหล่</button>
-          <button type="button" className="button button-quiet" onClick={toggleWand}>เก็บไม้</button>
-        </div>
-        <button className="gallery-fire button button-primary" disabled={!castReady || aimStatus === "blocked"} onClick={() => fireWandRef.current()}>{castReady ? "ยิงเวทมนตร์" : "กำลังชาร์จ…"}{!teacher && wallet && ` · ${wallet.spells} คาถา`}</button>
+        <button className="gallery-fire button button-primary" disabled={!castReady || aimStatus === "blocked"}
+          aria-keyshortcuts={touchDevice ? undefined : "F"} onClick={() => fireWandRef.current()}>
+          {castReady ? "ยิงเวทมนตร์" : "กำลังชาร์จ…"}{!teacher && wallet && ` · ${wallet.spells} คาถา`}{!touchDevice && <kbd aria-hidden="true">F</kbd>}
+        </button>
       </>}
       {hitFlash && !menuOpen && !activityPanel && !customizerOpen && !preview && !landscapeRequired &&
         <span className="gallery-hit-marker" aria-label="ยิงโดน">×</span>}
@@ -1841,21 +1864,24 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
             {activeRide?.landing ? "เชื้อเพลิงหมด · กำลังลงจอด" : activeRide?.fuelRemaining
               ? `${activeRide.fuelRemaining <= 5 ? "เชื้อเพลิงใกล้หมด" : "เชื้อเพลิง"} ${activeRide.fuelRemaining}/${activeRide.fuelCapacity} วินาที` : "เชื้อเพลิงหมด"}
           </span>}
-          <span className="gallery-drive-hint">{vehicleNames[driving]} · WASD{vehicleSpecs[driving].flying ? " · Q ขึ้น / E ลง" : ""}</span>
+          <span className="gallery-drive-hint">{vehicleNames[driving]}{!touchDevice && " · WASD หรือปุ่มลูกศร"}</span>
           {vehicleSpecs[driving].flying && <div className="gallery-flight-buttons" aria-label="ควบคุมระดับความสูง">
             {([1, -1] as const).map((direction) => <button key={direction} className="button button-quiet" disabled={Boolean(activeRide?.fuelCapacity && !activeRide.fuelRemaining)}
+              aria-keyshortcuts={touchDevice ? undefined : direction > 0 ? "Q" : "E"}
               onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); liftRef.current = direction; }}
               onPointerUp={() => { if (liftRef.current === direction) liftRef.current = 0; }}
               onPointerCancel={() => { if (liftRef.current === direction) liftRef.current = 0; }}
               onLostPointerCapture={() => { if (liftRef.current === direction) liftRef.current = 0; }}>
-              {direction > 0 ? "บินขึ้น ↑" : "ลดระดับ ↓"}
+              {direction > 0 ? "บินขึ้น" : "ลดระดับ"}{!touchDevice && <kbd aria-hidden="true">{direction > 0 ? "Q" : "E"}</kbd>}
             </button>)}
           </div>}
           <button className="button button-primary" disabled={!canExitVehicle} onClick={() => vehicleCommand("exit", drivingRef.current)}>{canExitVehicle ? "ออกจากยานพาหนะ" : "ลงจอดก่อนออก"}</button>
         </> : vehicleNearby && <button className="button button-primary" onClick={() => vehicleCommand("enter", vehicleNearby)}>ขับ{vehicleNames[vehicleNearby as VehicleKind]}</button>}
       </div>}
       {!menuOpen && !activityPanel && !customizerOpen && !knockSeconds && <div className="gallery-touch" role="group" onPointerDown={(event) => { event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); moveTouchJoystick(event, touchKnobRef.current, touchRef.current); }} onPointerMove={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) moveTouchJoystick(event, touchKnobRef.current, touchRef.current); }} onPointerUp={() => resetTouchJoystick(touchKnobRef.current, touchRef.current)} onPointerCancel={() => resetTouchJoystick(touchKnobRef.current, touchRef.current)} onLostPointerCapture={() => resetTouchJoystick(touchKnobRef.current, touchRef.current)} aria-label="ลากจอยสติ๊กเพื่อเดิน"><span ref={touchKnobRef} className="gallery-touch-knob" aria-hidden="true" /></div>}
-      {!menuOpen && !activityPanel && !driving && <button className="gallery-jump button button-quiet" disabled={customizerOpen || knockSeconds > 0} onPointerDown={(event) => { event.preventDefault(); jumpRef.current = true; }} onClick={(event) => { if (event.detail === 0) jumpRef.current = true; }}>กระโดด ↑</button>}
+      {!menuOpen && !activityPanel && !driving && <button className="gallery-jump button button-quiet" disabled={customizerOpen || knockSeconds > 0}
+        aria-keyshortcuts={touchDevice ? undefined : "Space"} onPointerDown={(event) => { event.preventDefault(); jumpRef.current = true; }}
+        onClick={(event) => { if (event.detail === 0) jumpRef.current = true; }}>กระโดด{!touchDevice && <kbd aria-hidden="true">Space</kbd>}</button>}
       {selected && !menuOpen && !activityPanel && !customizerOpen && <aside className="gallery-inspect" aria-label="ตรวจดูผลงาน">
         <button className="icon-button" onClick={() => setSelected(null)} aria-label="ปิด">×</button>
         <p className="eyebrow">{selected.displayName} · เลขที่ {selected.studentNumber ?? "—"}</p>
