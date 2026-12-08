@@ -86,10 +86,24 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
       await Bun.sleep(230);
       return send(room, "cycle-command", "cycle-result", { action, revision: revision ?? scene(room).cycle.revision });
     };
+    const castAt = (room: Room, target: { x: number; z: number }, y: number) => {
+      const person = player(room);
+      const dx = target.x - person.x - Math.sin(person.rotation) * 0.45;
+      const dy = y - 1.45, dz = target.z - person.z - Math.cos(person.rotation) * 0.45;
+      const length = Math.hypot(dx, dy, dz);
+      return send(room, "cast", "cast-result", { shotId: randomUUID(), dx: dx/length, dy: dy/length, dz: dz/length });
+    };
     expect(await command(host, "night")).toMatchObject({ ok: true });
     await waitFor(() => [...scene(host).cycleTargets.values()].some((item: any) => item.kind === "zombie"));
+    const previewZombie = [...scene(host).cycleTargets.values()][0] as { id: string; x: number; z: number };
+    expect(await castAt(host, previewZombie, 1.05)).toMatchObject({ ok: true });
+    await waitFor(() => !scene(host).cycleTargets.has(previewZombie.id));
     expect(await command(host, "day")).toMatchObject({ ok: true });
     await waitFor(() => [...scene(host).cycleTargets.values()].some((item: any) => item.kind === "cleanup"));
+    await Bun.sleep(2000);
+    const previewLitter = [...scene(host).cycleTargets.values()][0] as { id: string; x: number; z: number };
+    expect(await castAt(host, previewLitter, 0.52)).toMatchObject({ ok: true });
+    await waitFor(() => scene(host).cycleTargets.get(previewLitter.id)?.carrier === host.sessionId);
     const previewIds = [...scene(host).cycleTargets.keys()];
     const guest = await join(learner);
     const setEquipment = (room: Room, equipped: boolean) => send(room, "wand-equipment", "wand-equipment-result",
@@ -115,15 +129,8 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
     expect(scene(guest).cycle.remainingMs).toBe(paused);
     expect(await command(host, "resume")).toMatchObject({ ok: true });
     await waitFor(() => scene(guest).cycle.status === "running");
-    const castAt = (kind: string, y: number) => {
-      const target = [...scene(guest).cycleTargets.values()].find((item: any) => item.kind === kind && !item.carrier);
-      const person = player(guest);
-      const dx = target.x - person.x - Math.sin(person.rotation) * 0.45;
-      const dy = y - 1.45, dz = target.z - person.z - Math.cos(person.rotation) * 0.45;
-      const length = Math.hypot(dx, dy, dz);
-      return send(guest, "cast", "cast-result", { shotId: randomUUID(), dx: dx/length, dy: dy/length, dz: dz/length });
-    };
-    expect(await castAt("cleanup", 0.52)).toMatchObject({ ok: true, spells: 14 });
+    const guestTarget = (kind: string) => [...scene(guest).cycleTargets.values()].find((item: any) => item.kind === kind && !item.carrier) as { x: number; z: number };
+    expect(await castAt(guest, guestTarget("cleanup"), 0.52)).toMatchObject({ ok: true, spells: 14 });
     await waitFor(() => [...scene(guest).cycleTargets.values()].some((item: any) => item.carrier === guest.sessionId));
     const bin = [...scene(guest).cycleBins.values()][0];
     // Stay subscribed while movement and delivery run independently of receipt timing.
@@ -142,10 +149,12 @@ test.skipIf(!database)("classroom cycle awards paid wand activity points in a li
     const nightId = scene(guest).cycle.roundId;
     expect(nightId).not.toBe(dayId);
     const result = message(guest, "cycle-reward");
-    expect(await castAt("zombie", 1.05)).toMatchObject({ ok: true, spells: 13 });
+    expect(await castAt(guest, guestTarget("zombie"), 1.05)).toMatchObject({ ok: true, spells: 13 });
     expect(await result).toMatchObject({ roundId: nightId, points: 4, earned: 4, wallet: { balance: 6, spells: 13 } });
     const recorded = await sql`SELECT kind, points FROM classroom.gallery_activity_rewards WHERE account_id=${student} ORDER BY kind`;
     expect([...recorded]).toEqual([{ kind: "cleanup", points: 2 }, { kind: "zombie", points: 4 }]);
+    const [{ count }] = await sql`SELECT COUNT(*)::int AS count FROM classroom.gallery_activity_rewards WHERE classroom_id=${classroom}`;
+    expect(count).toBe(2);
     expect(await command(host, "stop")).toMatchObject({ ok: true });
     await waitFor(() => scene(guest).cycle.status === "off" && scene(guest).cycleTargets.size === 0);
     await sql`UPDATE classroom.gallery_purchases

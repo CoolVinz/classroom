@@ -12,7 +12,7 @@ import { canBoardTrain, firstDepartureAt, nextDepartureAt, stationWaitMs } from 
 import { advanceFuelLanding, advanceVehicle, flightFuelRemaining, hitsMovingBody, LANDING_HEIGHT, trainBodies, validVehicleInput, VEHICLE_BAY_Z, VEHICLE_ENTER_DISTANCE, vehicleKinds, vehicleRespawn, vehicleSpecs } from "./vehicles.mjs";
 import { advanceSanta, canOpenPresent, maxPresents, presentDropMs, presentLifetimeMs, santaPath, insideBombRadius } from "./santa.mjs";
 import { activityPoints, awardActivity, buyItem, isRequestId, readShop, readWallet, useItem, withStudentWallet } from "./wallet.mjs";
-import { activityBins, WorldCycle } from "./world-cycle.mjs";
+import { activityBins, onFoot, WorldCycle } from "./world-cycle.mjs";
 import { depot, nearPlace, portal, rentalPads, shop } from "./world-places.mjs";
 import { addKnockdown, advanceOfficer, backupPatrol, canArrest, defaultPatrolSettings, jailCell, jailGate, knockdownsUntilBreak, rankWanted, sentenceSeconds } from "./patrol.mjs";
 import { avatarHeight, avatarRadius, blockingProp, clearGround, jumpApex, slidePastProps, studentSpaceCollision } from "./student-space.mjs";
@@ -153,7 +153,11 @@ class ClassroomGallery extends Room {
     }
     this.onMessage("santa-toggle", (client, message) => { void this.toggleSanta(client, message).catch(() => client.send("santa-result", { ok: false, message: "เปลี่ยนกิจกรรมซานต้าไม่ได้" })); });
     this.onMessage("open-present", (client, message) => { void this.openPresent(client, message).catch(() => client.send("present-result", { ok: false, message: "เปิดของขวัญไม่ได้ กรุณาลองอีกครั้ง" })); });
-    this.onMessage("cycle-drop", (client) => { this.worldCycle.drop(client.sessionId); });
+    this.onMessage("cycle-drop", (client) => {
+      if (this.worldCycle.active(this.state.cycle.roundId, Date.now()) && onFoot(this.state.players.get(client.sessionId))) {
+        this.worldCycle.drop(client.sessionId);
+      }
+    });
     this.onMessage("refresh-avatar", (client) => { void this.refreshAvatar(client).catch(() => {}); });
     this.onMessage("train-start", (client, message) => { void this.startTrain(client, message).catch(() => client.send("train-result", { ok: false, message: "เริ่มรถไฟไม่ได้" })); });
     this.onMessage("train-board", (client, message) => { void this.boardTrain(client, message).catch(() => client.send("train-result", { ok: false, message: "ขึ้นรถไฟไม่ได้" })); });
@@ -1114,8 +1118,9 @@ class ClassroomGallery extends Room {
         if (fraction!==null && fraction<nearest) { nearest=fraction; hit={sessionId,player,x:from.x+(to.x-from.x)*fraction,y:from.y+(to.y-from.y)*fraction,z:from.z+(to.z-from.z)*fraction}; }
       }
       const caster = this.state.players.get(details.sessionId);
-      const eventHit = details.role === "student" && caster && !cannotAct(caster) && !caster.vehicleId && caster.trainSeat < 0
-        ? this.worldCycle.firstHit(from, to, details.roundId, details.sessionId, nearest, now) : null;
+      const eventHit = onFoot(caster)
+        ? this.worldCycle.firstHit(from, to, details.roundId, details.sessionId, nearest, now,
+          details.role === "teacher" && this.state.players.size === 1) : null;
       if (eventHit) {
         const reward = this.worldCycle.hit(eventHit.target, details.sessionId);
         if (reward) this.creditCycle(details.sessionId, reward);
@@ -1188,7 +1193,7 @@ class ClassroomGallery extends Room {
 
 const gameServer = new Server({
   express: (app) => {
-    app.get("/__gallery_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("wand-equipment-v1"));
+    app.get("/__gallery_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("teacher-cycle-v1"));
     app.get("/__live_activity_protocol", (_request, response) => response.set("Cache-Control", "no-store").type("text").send("live-activity-v5"));
   },
 });

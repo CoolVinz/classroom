@@ -11,7 +11,7 @@ export const defaultCycleSettings = Object.freeze({
 });
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
-const onFoot = (player) => !player.knocked && !player.jailedUntil && !player.vehicleId && player.trainSeat < 0;
+export const onFoot = (player) => Boolean(player && !player.knocked && !player.jailedUntil && !player.vehicleId && player.trainSeat < 0);
 const walking = (player) => player?.role === "student" && onFoot(player);
 const nearbyOffsets = [9, 12, 16].flatMap((radius) =>
   [0, -1, 1, -2, 2, -3, 3, -4, 4, -6, 6, 8].map((step) => {
@@ -85,9 +85,14 @@ export class WorldCycle {
     return true;
   }
 
-  credit(target) {
+  removeTarget(target) {
     this.targets.delete(target.id);
+    this.previewTargets.delete(target.id);
     if (target.carrier) this.carrying.delete(target.carrier);
+  }
+
+  credit(target) {
+    this.removeTarget(target);
     const { roundId, points, cap } = this.view;
     return { id: target.id, roundId, kind: target.kind, points, cap };
   }
@@ -95,17 +100,18 @@ export class WorldCycle {
   drop(sessionId) {
     const id = this.carrying.get(sessionId);
     const target = id && this.targets.get(id);
+    this.carrying.delete(sessionId);
     if (!target) return false;
     target.carrier = "";
-    this.carrying.delete(sessionId);
     return true;
   }
 
-  firstHit(from, to, roundId, sessionId, nearest, now) {
+  firstHit(from, to, roundId, sessionId, nearest, now, allowPreview = false) {
     if (!this.active(roundId, now)) return null;
     let hit = null;
     for (const target of this.targets.values()) {
-      if (this.previewTargets.has(target.id) || target.carrier || (target.kind === "cleanup" && this.carrying.has(sessionId))) continue;
+      if ((!allowPreview && this.previewTargets.has(target.id)) || target.carrier ||
+          (target.kind === "cleanup" && this.carrying.has(sessionId))) continue;
       const fraction = target.kind === "zombie" ? playerHitFraction(from, to, target)
         : segmentHitFraction(from, to, { x: target.x, y: 0.52, z: target.z }, 0.62);
       if (fraction !== null && fraction < nearest) { hit = { target, fraction }; nearest = fraction; }
@@ -152,11 +158,14 @@ export class WorldCycle {
   }
 
   tick(now, players, layout, knock, reward, height) {
-    for (const [sessionId] of this.carrying) if (!walking(players.get(sessionId))) this.drop(sessionId);
+    for (const [sessionId] of this.carrying) if (!onFoot(players.get(sessionId))) this.drop(sessionId);
     const visitors = [...players];
     const teacherAlone = visitors.length === 1 && visitors[0][1].role === "teacher";
     if (this.previewTargets.size && !teacherAlone) {
-      for (const id of this.previewTargets) this.targets.delete(id);
+      for (const id of this.previewTargets) {
+        const target = this.targets.get(id);
+        if (target) this.removeTarget(target);
+      }
       this.previewTargets.clear();
       this.spawnAt = now;
     }
@@ -177,7 +186,10 @@ export class WorldCycle {
         const player = players.get(sessionId), target = this.targets.get(itemId);
         if (!target || !player) continue;
         if (safeActivityGround(player, layout)) { target.x = player.x; target.z = player.z; }
-        if (height(sessionId) < 0.4 && this.bins.some((bin) => distance(bin, player) <= 2.5)) reward(sessionId, this.credit(target));
+        if (height(sessionId) < 0.4 && this.bins.some((bin) => distance(bin, player) <= 2.5)) {
+          const completed = this.credit(target);
+          if (player.role === "student") reward(sessionId, completed);
+        }
       }
       return;
     }

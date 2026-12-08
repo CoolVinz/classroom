@@ -35,10 +35,13 @@ test("a solo teacher sees nearby previews until a student joins, including in a 
     const y = kind === "zombie" ? 1.45 : 0.52;
     const from = { x: preview.x - 2, y, z: preview.z }, to = { x: preview.x + 2, y, z: preview.z };
     assert.equal(world.firstHit(from, to, view.roundId, "student", 1, 1200), null);
+    assert.equal(world.firstHit(from, to, view.roundId, "teacher", 1, 1200, true)?.target, preview);
+    if (kind === "cleanup") world.hit(preview, "teacher");
     assert.equal(world.command("pause", 1300), true);
     players.set("student", { ...student(0, 0), trainSeat: 0 });
     tick(1400);
     assert.equal(targets.size, 0);
+    assert.equal(world.carrying.size, 0);
     assert.equal(world.command("resume", 1500), true);
     tick(3600);
     assert.equal(targets.size, 0);
@@ -48,6 +51,52 @@ test("a solo teacher sees nearby previews until a student joins, including in a 
     assert.equal(active.kind, kind);
     assert.ok(Math.hypot(active.x, active.z) <= 16);
     assert.notEqual(active.id, preview.id);
+  }
+});
+
+test("teachers lift, drop, deliver, and remove zombies in practice and live rounds", () => {
+  for (const solo of [true, false]) {
+    const { world, view, targets, layout } = fixture();
+    const bin = world.bins[0];
+    const teacher = { ...student(bin.x + 4, bin.z), role: "teacher" };
+    const players = new Map([["teacher", teacher]]);
+    if (!solo) players.set("student", student(0, 0));
+    const tick = (now) => world.tick(now, players, layout, () => assert.fail("Zombie attacked"), () => assert.fail("Teacher awarded points"), ground);
+    const add = (kind) => {
+      const target = { id: kind, kind, x: teacher.x, z: teacher.z - 1, carrier: "" };
+      targets.set(target.id, target);
+      if (solo) world.previewTargets.add(target.id);
+      return target;
+    };
+    const shoot = (target, y, now) => world.firstHit({ x: target.x - 1, y, z: target.z },
+      { x: target.x + 1, y, z: target.z }, view.roundId, "teacher", 1, now, solo);
+    world.command("day", 1000);
+    world.spawnAt = Infinity;
+    const litter = add("cleanup");
+    assert.equal(shoot(litter, 0.52, 1100)?.target, litter);
+    world.hit(litter, "teacher");
+    assert.equal(shoot(litter, 0.52, 1101), null);
+    tick(1200);
+    assert.equal(litter.carrier, "teacher");
+    assert.equal(world.drop("teacher"), true);
+    assert.equal(litter.carrier, "");
+    world.hit(litter, "teacher");
+    world.command("pause", 1300);
+    Object.assign(teacher, bin);
+    tick(1400);
+    assert.equal(targets.has(litter.id), true);
+    world.command("resume", 1500);
+    tick(1600);
+    assert.equal(targets.has(litter.id), false);
+    assert.equal(world.carrying.size, 0);
+    assert.equal(world.previewTargets.size, 0);
+
+    world.command("night", 2000);
+    const zombie = add("zombie");
+    assert.equal(shoot(zombie, 1.05, 2100)?.target, zombie);
+    world.hit(zombie, "teacher");
+    assert.equal(targets.has(zombie.id), false);
+    assert.equal(world.previewTargets.size, 0);
   }
 });
 
