@@ -52,25 +52,19 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
     const actor = await requireStudent(request);
     return sql`
       SELECT a.id AS "assignmentId", a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
-        gs.id AS "groupSetId", g.name AS "groupName",
+        gs.id AS "groupSetId", a.team_submission AS "teamSubmission",
+        CASE WHEN a.team_submission THEN team.name ELSE g.name END AS "groupName",
+        representative.display_name AS "representativeName",
+        COALESCE(team.representative_id = s.id, FALSE) AS "canSubmitForTeam",
         c.id AS "classroomId", c.name AS "classroomName",
         a.created_at AS "createdAt", a.due_on::text AS "dueOn", q.published_score AS "publishedScore",
         q.published_max_score AS "publishedMaxScore", q.published_feedback AS "publishedFeedback",
         q.published_at AS "publishedAt",
         CASE WHEN q.published_score IS NULL THEN NULL ELSE a.rubric END AS "publishedRubric",
         q.published_criterion_scores AS "publishedCriterionScores",
-        (SELECT COUNT(*)::int FROM classroom.files f WHERE f.assignment_id = a.id
-          AND f.student_id = s.id AND f.submitted_by_account_id = ${actor.id}
-          AND f.kind IN ('model', 'submission')) AS "submissionCount",
-        (SELECT MIN(f.created_at) FROM classroom.files f WHERE f.assignment_id = a.id
-          AND f.student_id = s.id AND f.kind IN ('model', 'submission')) AS "firstSubmissionAt",
-        (a.due_on IS NOT NULL AND EXISTS (SELECT 1 FROM classroom.files f WHERE f.assignment_id = a.id
-          AND f.student_id = s.id AND f.kind IN ('model', 'submission')
-          GROUP BY f.assignment_id HAVING (MIN(f.created_at) AT TIME ZONE 'Asia/Bangkok')::date > a.due_on)) AS "firstSubmissionLate",
-        EXISTS (SELECT 1 FROM classroom.files newer
-          WHERE newer.assignment_id = a.id AND newer.student_id = s.id
-            AND newer.kind IN ('model', 'submission')
-            AND NOT (newer.id = ANY(COALESCE(q.published_reviewed_file_ids, ARRAY[]::uuid[])))) AS "newWork"
+        work."submissionCount", work."firstSubmissionAt",
+        COALESCE((work."firstSubmissionAt" AT TIME ZONE 'Asia/Bangkok')::date > a.due_on, FALSE) AS "firstSubmissionLate",
+        work."newWork"
       FROM classroom.students s
       JOIN classroom.classrooms c ON c.id = s.classroom_id
       JOIN classroom.assignments a ON a.classroom_id = c.id
@@ -78,6 +72,16 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       LEFT JOIN classroom.group_memberships gm ON gm.group_set_id = gs.id AND gm.student_id = s.id
       LEFT JOIN classroom.student_groups g ON g.group_set_id = gm.group_set_id AND g.id = gm.group_id
       LEFT JOIN classroom.assignment_assessments q ON q.assignment_id = a.id AND q.student_id = s.id
+      LEFT JOIN classroom.assignment_team_members m ON m.assignment_id = a.id AND m.student_id = s.id
+      LEFT JOIN classroom.assignment_teams team ON team.id = m.team_id
+      LEFT JOIN classroom.students representative ON representative.id = team.representative_id AND representative.archived_at IS NULL
+      CROSS JOIN LATERAL (
+        SELECT COUNT(*) FILTER (WHERE a.team_submission OR f.submitted_by_account_id = ${actor.id})::int AS "submissionCount",
+          MIN(f.created_at) AS "firstSubmissionAt",
+          COALESCE(bool_or(NOT (f.id = ANY(COALESCE(q.published_reviewed_file_ids, ARRAY[]::uuid[])))), FALSE) AS "newWork"
+        FROM classroom.files f WHERE f.assignment_id = a.id AND f.kind IN ('model', 'submission')
+          AND (f.student_id = s.id OR f.assignment_team_id = m.team_id)
+      ) work
       WHERE s.account_id = ${actor.id} AND s.archived_at IS NULL
         AND c.archived_at IS NULL AND a.archived_at IS NULL
       ORDER BY c.name, a.created_at DESC
@@ -88,7 +92,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
     const studentId = await activeMembership(params.classroomId, params.assignmentId, actor.id);
     return sql`
       SELECT f.id, f.assignment_id AS "assignmentId", f.student_id AS "studentId",
-        f.kind, f.original_name AS "originalName", f.media_type AS "mediaType", f.material_storage_name IS NOT NULL AS "materialAvailable",
+        f.kind, f.assignment_team_id IS NOT NULL AS "teamFile", f.original_name AS "originalName", f.media_type AS "mediaType", f.material_storage_name IS NOT NULL AS "materialAvailable",
         f.size_bytes AS "sizeBytes", f.created_at AS "createdAt",
         (f.kind IN ('model', 'submission') AND f.submitted_by_account_id = ${actor.id}) AS "studentSubmission",
         f.thumbnail_size_bytes IS NOT NULL AS "thumbnailAvailable",
@@ -96,7 +100,13 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       FROM classroom.files f
       JOIN classroom.assignments a ON a.id = f.assignment_id
       WHERE f.classroom_id = ${params.classroomId} AND f.assignment_id = ${params.assignmentId}
-        AND f.kind <> 'journal' AND (f.kind = 'worksheet' OR f.student_id = ${studentId})
+        AND f.kind <> 'journal' AND (f.kind = 'worksheet' OR f.student_id = ${studentId}
+          OR EXISTS (SELECT 1 FROM classroom.assignment_team_members m
+            WHERE m.team_id = f.assignment_team_id AND m.student_id = ${studentId}))
+        AND a.archived_at IS NULL AND EXISTS (
+          SELECT 1 FROM classroom.students s JOIN classroom.classrooms c ON c.id = s.classroom_id
+          WHERE s.id = ${studentId} AND s.account_id = ${actor.id} AND s.archived_at IS NULL AND c.archived_at IS NULL
+        )
       ORDER BY f.created_at DESC
     `;
   })
@@ -148,8 +158,8 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
             AND cancelled_at IS NULL AND finalized_at IS NULL
           FOR UPDATE
         `;
-        const [membership] = await tx<{ wioLab: WioLabId | null; teachableImageLab: boolean }[]>`
-          SELECT a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab"
+        const [membership] = await tx<{ wioLab: WioLabId | null; teachableImageLab: boolean; teamSubmission: boolean }[]>`
+          SELECT a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.team_submission AS "teamSubmission"
           FROM classroom.students s
           JOIN classroom.classrooms c ON c.id = s.classroom_id
           JOIN classroom.assignments a ON a.classroom_id = c.id
@@ -159,6 +169,17 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
           FOR SHARE OF s, c, a
         `;
         if (!membership) throw new HttpError(404, "ไม่พบงานนี้");
+        let teamId: string | null = null;
+        if (membership.teamSubmission) {
+          const [team] = await tx<{ id: string }[]>`
+            SELECT g.id FROM classroom.assignment_team_members m
+            JOIN classroom.assignment_teams g ON g.id = m.team_id
+            WHERE m.assignment_id = ${params.assignmentId} AND m.student_id = ${studentId}
+              AND g.representative_id = m.student_id
+          `;
+          if (!team) throw new HttpError(403, "เฉพาะตัวแทนกลุ่มที่ครูเลือกเท่านั้นที่ส่งงานได้");
+          teamId = team.id;
+        }
         if (valid.mediaType === wioSketchMediaType && !membership.wioLab) {
           throw new HttpError(422, "ส่งไฟล์ .ino ได้เฉพาะงาน Wio Terminal");
         }
@@ -176,9 +197,9 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         if (materialTempPath && materialStoredPath) { await rename(materialTempPath, materialStoredPath); materialRenamed = true; }
         await tx`
           INSERT INTO classroom.files
-            (id, classroom_id, assignment_id, student_id, submitted_by_account_id,
+            (id, classroom_id, assignment_id, student_id, assignment_team_id, submitted_by_account_id,
               uploaded_by, kind, original_name, storage_name, media_type, size_bytes, material_storage_name, material_original_name, material_size_bytes, created_at)
-          VALUES (${id}, ${params.classroomId}, ${params.assignmentId}, ${studentId},
+          VALUES (${id}, ${params.classroomId}, ${params.assignmentId}, ${teamId ? null : studentId}, ${teamId},
             ${actor.id}, NULL, ${valid.kind === "model" ? "model" : "submission"},
             ${originalName}, ${storageName}, ${valid.mediaType}, ${body.file.size}, ${materialStorageName}, ${material?.originalName ?? null}, ${body.materialFile?.size ?? null}, ${receivedAt}::timestamptz)
         `;
@@ -211,7 +232,8 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         AND EXISTS (SELECT 1 FROM classroom.students s
           WHERE s.account_id = ${actor.id} AND s.classroom_id = f.classroom_id
             AND s.archived_at IS NULL
-            AND (f.kind = 'worksheet' OR f.student_id = s.id))
+            AND (f.kind = 'worksheet' OR f.student_id = s.id OR EXISTS (SELECT 1 FROM classroom.assignment_team_members m
+              WHERE m.team_id = f.assignment_team_id AND m.student_id = s.id)))
     `;
     if (!record) throw new HttpError(404, "ไม่พบไฟล์นี้");
     const path = await storedFilePath(record.storageName);
@@ -225,7 +247,8 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
   })
   .get("/files/:fileId/material", async ({ params, request }) => {
     const actor = await requireStudent(request);
-    const [record] = await sql<{ storageName: string; originalName: string }[]>`SELECT f.material_storage_name AS "storageName", f.material_original_name AS "originalName" FROM classroom.files f JOIN classroom.classrooms c ON c.id=f.classroom_id JOIN classroom.assignments a ON a.id=f.assignment_id WHERE f.id=${params.fileId} AND c.archived_at IS NULL AND a.archived_at IS NULL AND lower(f.original_name) ~ '\\.obj$' AND f.material_storage_name IS NOT NULL AND EXISTS (SELECT 1 FROM classroom.students s WHERE s.account_id=${actor.id} AND s.classroom_id=f.classroom_id AND s.archived_at IS NULL AND (f.kind='worksheet' OR f.student_id=s.id))`;
+    const [record] = await sql<{ storageName: string; originalName: string }[]>`SELECT f.material_storage_name AS "storageName", f.material_original_name AS "originalName" FROM classroom.files f JOIN classroom.classrooms c ON c.id=f.classroom_id JOIN classroom.assignments a ON a.id=f.assignment_id WHERE f.id=${params.fileId} AND c.archived_at IS NULL AND a.archived_at IS NULL AND lower(f.original_name) ~ '\\.obj$' AND f.material_storage_name IS NOT NULL AND EXISTS (SELECT 1 FROM classroom.students s WHERE s.account_id=${actor.id} AND s.classroom_id=f.classroom_id AND s.archived_at IS NULL AND (f.kind='worksheet' OR f.student_id=s.id OR EXISTS (SELECT 1 FROM classroom.assignment_team_members m
+              WHERE m.team_id = f.assignment_team_id AND m.student_id = s.id)))`;
     if (!record) throw new HttpError(404, "ไม่พบไฟล์วัสดุนี้");
     const path = await storedFilePath(record.storageName);
     return new Response(Bun.file(path), { headers: { "content-type": "text/plain; charset=utf-8", "content-disposition": "attachment; filename*=UTF-8''" + encodeURIComponent(record.originalName), "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });
@@ -238,7 +261,8 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       WHERE f.id = ${params.fileId} AND c.archived_at IS NULL AND a.archived_at IS NULL
         AND EXISTS (SELECT 1 FROM classroom.students s
           WHERE s.account_id = ${actor.id} AND s.classroom_id = f.classroom_id AND s.archived_at IS NULL
-            AND (f.kind = 'worksheet' OR f.student_id = s.id))`;
+            AND (f.kind = 'worksheet' OR f.student_id = s.id OR EXISTS (SELECT 1 FROM classroom.assignment_team_members m
+              WHERE m.team_id = f.assignment_team_id AND m.student_id = s.id)))`;
     if (!record || record.thumbnail_size_bytes === null || !record.thumbnailMediaType) throw new HttpError(404, "ยังไม่มีภาพตัวอย่าง");
     const path = await storedFilePath("thumbnails/" + params.fileId + (record.thumbnailMediaType === "image/webp" ? ".webp" : ".png"));
     return new Response(Bun.file(path), { headers: { "content-type": record.thumbnailMediaType, "cache-control": "private, no-store", "x-content-type-options": "nosniff" } });

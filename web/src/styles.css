@@ -369,3 +369,7 @@ body { background: #f3f3ed; }
 .gallery-cycle-hud{position:absolute;z-index:3;top:max(92px,calc(env(safe-area-inset-top) + 64px));left:max(14px,env(safe-area-inset-left));display:grid;gap:3px;max-width:calc(100% - 28px);padding:8px 12px;background:#142731eb;color:#f7f4de;border:1px solid #ded4a472;border-radius:12px;font-size:.85rem}
 .gallery-cycle-hud small{color:#e5eac7}.gallery-cycle-hud button{justify-self:start;min-height:44px}
 @media(pointer:coarse) and (max-height:600px){.gallery-cycle-hud{top:max(63px,calc(env(safe-area-inset-top) + 57px));padding:5px 9px}}
+
+.team-review .team-assessment-row{display:flex;flex-wrap:wrap;justify-content:space-between;width:100%;padding:12px 2px}
+.team-review .team-assessment-row span{color:var(--muted)}
+.team-review .assessment-form{grid-template-columns:minmax(0,1fr)}

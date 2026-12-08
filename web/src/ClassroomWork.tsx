@@ -4,6 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useState, type FormEvent } from
 import { api } from "./api";
 import { FileThumbnail } from "./FileThumbnail";
 import { generateThumbnail } from "./thumbnail-jobs";
+import { AssignmentTeams } from "./AssignmentTeams";
 import { AssignmentAssessment } from "./AssignmentAssessment";
 import { ChecklistField, checklistFromText } from "./SupportTools";
 import { WioDemo } from "./WioDemo";
@@ -14,7 +15,7 @@ const teachableLab = "teachable-image";
 type Classroom = { id: string };
 type Student = { id: string; displayName: string; studentCode: string | null; studentNumber: number | null; archived: boolean };
 type Criterion = { name: string; maxPoints: number };
-type Assignment = { id: string; title: string; instructions: string; submissionChecklist: string[]; maxScore: number | string; dueOn: string | null; rubric: Criterion[] | null; rubricLockedAt: string | null; wioLab: WioLabId | null; teachableImageLab: boolean; groupSetId: string | null; archived: boolean; fileCount: number };
+type Assignment = { id: string; title: string; instructions: string; submissionChecklist: string[]; maxScore: number | string; dueOn: string | null; rubric: Criterion[] | null; rubricLockedAt: string | null; wioLab: WioLabId | null; teachableImageLab: boolean; groupSetId: string | null; teamSubmission: boolean; teamsConfirmed: boolean; archived: boolean; fileCount: number };
 type GroupSet = { id: string; title: string; status: "draft" | "open" | "locked" | "archived" };
 type ClassFile = { id: string; studentId: string | null; studentName: string | null; kind: "worksheet" | "model" | "submission"; originalName: string; mediaType: string; sizeBytes: number | string; createdAt: string; studentSubmission: boolean; thumbnailAvailable: boolean; materialAvailable: boolean };
 
@@ -33,6 +34,7 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
   const [lab, setLab] = useState<WioLabId | typeof teachableLab | "">("");
   const [groupSets, setGroupSets] = useState<GroupSet[]>([]);
   const [groupSetId, setGroupSetId] = useState("");
+  const [teamSubmission, setTeamSubmission] = useState(false);
   const [maxScore, setMaxScore] = useState("100");
   const [rubricText, setRubricText] = useState("");
   const [dueOn, setDueOn] = useState("");
@@ -44,7 +46,7 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
   const [uploading, setUploading] = useState(false);
   const [preview, setPreview] = useState<ClassFile | null>(null);
   const selected = assignments.find((assignment) => assignment.id === selectedId) ?? null;
-  const activeStudents = students.filter((student) => !student.archived);
+  const uploadKind = selected?.teamSubmission ? "worksheet" : kind;
 
   const loadAssignments = useCallback(async () => {
     try {
@@ -88,7 +90,7 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
       const body = JSON.stringify({
         title, instructions, submissionChecklist: checklistFromText(checklist), maxScore: Number(maxScore), dueOn: dueOn || null,
         rubric: !creating && selected?.rubricLockedAt ? undefined : rubric,
-        wioLab: lab && lab !== teachableLab ? lab : null, teachableImageLab: lab === teachableLab, groupSetId: groupSetId || null,
+        wioLab: lab && lab !== teachableLab ? lab : null, teachableImageLab: lab === teachableLab, groupSetId: groupSetId || null, teamSubmission,
       });
       if (creating) {
         const next = await api<Assignment>("/classrooms/" + room.id + "/assignments", { method: "POST", body });
@@ -123,7 +125,7 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
 
   async function uploadFiles(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || (kind === "model" && !studentId)) return;
+    if (!selected || (uploadKind === "model" && !studentId)) return;
     const form = event.currentTarget;
     const input = form.elements.namedItem("uploadFiles") as HTMLInputElement;
     const materialInput = form.elements.namedItem("materialFile") as HTMLInputElement | null;
@@ -136,9 +138,9 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
     let uploaded = 0;
     try {
       for (const file of selectedFiles) {
-        const body = new FormData(); body.set("file", file); body.set("assignmentId", selected.id); body.set("kind", kind);
+        const body = new FormData(); body.set("file", file); body.set("assignmentId", selected.id); body.set("kind", uploadKind);
         if (materialFile && file === objFiles[0]) body.set("materialFile", materialFile);
-        if (kind === "model") body.set("studentId", studentId);
+        if (uploadKind === "model") body.set("studentId", studentId);
         const uploadedFile = await api<{ id: string; mediaType: string; materialAvailable: boolean }>("/classrooms/" + room.id + "/files", { method: "POST", body });
         void generateThumbnail({ id: uploadedFile.id, originalName: file.name, mediaType: uploadedFile.mediaType },
           "/api/files/" + uploadedFile.id + "/content", "/files/" + uploadedFile.id + "/thumbnail", new AbortController().signal, file,
@@ -158,9 +160,10 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
     catch (reason) { onError(reason instanceof Error ? reason.message : "ลบไฟล์ไม่สำเร็จ"); }
   }
 
-  const labSelector = <label>รูปแบบงาน<select value={lab} onChange={(event) => {
+  const labSelector = <label>รูปแบบงาน<select value={lab} disabled={!creating && !!selected?.teamsConfirmed} onChange={(event) => {
     const next = event.target.value as typeof lab;
     setLab(next);
+    if (next) setTeamSubmission(false);
     if (creating && next && next !== teachableLab) {
       if (!title.trim() || (lab && lab !== teachableLab && title === wioLabs[lab].title)) setTitle(wioLabs[next].title);
       if (!instructions.trim() || (lab && lab !== teachableLab && instructions === wioLabs[lab].instructions)) setInstructions(wioLabs[next].instructions);
@@ -168,29 +171,34 @@ export function ClassroomWork({ teacherId, room, onError }: { teacherId: string;
   }}><option value="">งานทั่วไป</option><option value={teachableLab}>Teachable Machine · จำแนกรูปภาพ</option>{wioLabIds.map((id) => <option key={id} value={id}>Wio Terminal · {wioLabs[id].title}</option>)}</select></label>;
   const linkedGroup = groupSets.find((set) => set.id === selected?.groupSetId);
   const availableGroups = groupSets.filter((set) => set.status === "open" || set.status === "locked");
-  const groupSelector = <label>ชุดกลุ่ม<select value={groupSetId} onChange={(event) => setGroupSetId(event.target.value)}>
-    <option value="">งานรายบุคคล</option>
+  const groupSelector = <label>ชุดกลุ่ม<select value={groupSetId} required={teamSubmission} disabled={!creating && !!selected?.teamsConfirmed} onChange={(event) => setGroupSetId(event.target.value)}>
+    <option value="">ไม่เลือกชุดกลุ่ม</option>
     {availableGroups.map((set) => <option key={set.id} value={set.id}>{set.title}</option>)}
     {groupSetId && !availableGroups.some((set) => set.id === groupSetId) && <option value={groupSetId}>{linkedGroup?.title ?? "ชุดกลุ่มเดิม"} · ไม่ได้เปิดใช้งาน</option>}
-  </select><small>นักเรียนส่งงานและได้รับคะแนนแยกกัน โมเดลแสดงรวมกันได้ในนิทรรศการกลุ่ม</small></label>;
+  </select></label>;
+  const teamField = !lab && <label className="archive-filter"><input type="checkbox" checked={teamSubmission}
+    disabled={!creating && !!selected?.teamsConfirmed} onChange={(event) => setTeamSubmission(event.target.checked)}/> ส่งงานแบบกลุ่ม · ตัวแทนส่งไฟล์ให้สมาชิก</label>;
   const checklistField = <ChecklistField value={checklist} onChange={setChecklist} />;
   const rubricField = <label>เกณฑ์ให้คะแนน <small>(หนึ่งบรรทัดต่อเกณฑ์: ชื่อ | คะแนนเต็ม · ผลรวมต้องเท่ากับคะแนนงาน)</small><textarea rows={4} maxLength={2500} value={rubricText} disabled={!creating && !!selected?.rubricLockedAt} onChange={(event) => setRubricText(event.target.value)} placeholder={"ความเข้าใจ | 40\nการออกแบบ | 30\nการอธิบาย | 30"}/>{selected?.rubricLockedAt && <small>ล็อกแล้วหลังบันทึกคะแนนแรก</small>}</label>;
   const visibleAssignments = assignments.filter((assignment) => showArchived || !assignment.archived);
-  const accept = kind === "model" ? ".stl,.obj,.glb,.gltf" : ".pdf,.png,.jpg,.jpeg,.doc,.docx";
+  const accept = uploadKind === "model" ? ".stl,.obj,.glb,.gltf" : ".pdf,.png,.jpg,.jpeg,.doc,.docx";
 
   return <>
-    <section className="panel"><header className="panel-heading"><div><p className="eyebrow">งานประจำห้องเรียน</p><h2>งานและไฟล์</h2><p className="muted">เพิ่มใบงาน แล้วแนบโมเดลของนักเรียนแต่ละคน</p></div><Button onClick={() => { setCreating(true); setEditing(false); setCopying(false); setTitle(""); setInstructions(""); setChecklist(""); setMaxScore("100"); setDueOn(""); setRubricText(""); setLab(""); setGroupSetId(""); }}>＋ สร้างงาน</Button></header>
+    <section className="panel"><header className="panel-heading"><div><p className="eyebrow">งานประจำห้องเรียน</p><h2>งานและไฟล์</h2><p className="muted">เพิ่มใบงาน แล้วแนบโมเดลของนักเรียนแต่ละคน</p></div><Button onClick={() => { setCreating(true); setEditing(false); setCopying(false); setTitle(""); setInstructions(""); setChecklist(""); setMaxScore("100"); setDueOn(""); setRubricText(""); setLab(""); setGroupSetId(""); setTeamSubmission(false); }}>＋ สร้างงาน</Button></header>
       <div className="assignment-list">{visibleAssignments.map((assignment) => <div className="assignment-row" key={assignment.id}><button className={"assignment-select " + (assignment.id === selectedId ? "selected" : "")} onClick={() => { setSelectedId(assignment.id); setCreating(false); setEditing(false); setCopying(false); }}><strong>{assignment.title}</strong><small>{assignment.fileCount} ไฟล์{assignment.dueOn ? ` · ส่งภายใน ${assignment.dueOn}` : " · ไม่กำหนดวันส่ง"}{assignment.archived ? " · เก็บแล้ว" : ""}</small></button>{assignment.id === selectedId && <span className="assignment-marker">●</span>}</div>)}{!visibleAssignments.length && <p className="muted assignment-empty">ยังไม่มีงานในห้องเรียนนี้</p>}</div>
       <label className="archive-filter"><input type="checkbox" checked={showArchived} onChange={(event) => setShowArchived(event.target.checked)}/> แสดงงานที่เก็บแล้ว</label>
     </section>
 
-    {creating && <section className="panel"><header className="panel-heading compact"><div><h2>สร้างงาน</h2></div><button className="text-button" onClick={() => setCreating(false)}>ยกเลิก</button></header><form className="assignment-form" onSubmit={(event) => void saveAssignment(event)}>{labSelector}{groupSelector}<label>ชื่องาน<input maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} required/></label><label>คะแนนเต็ม<input type="number" min="0.01" step="0.01" max="9999999999.99" value={maxScore} onChange={(event) => setMaxScore(event.target.value)} required/></label>{rubricField}<label>กำหนดส่ง (วันสุดท้าย · เวลาไทย)<input type="date" value={dueOn} onChange={(event) => setDueOn(event.target.value)}/></label><label>คำชี้แจง <small>(ไม่บังคับ)</small><textarea maxLength={5000} rows={3} value={instructions} onChange={(event) => setInstructions(event.target.value)}/></label>{checklistField}<Button disabled={!title.trim() || !maxScore}>บันทึกงาน</Button></form></section>}
+    {creating && <section className="panel"><header className="panel-heading compact"><div><h2>สร้างงาน</h2></div><button className="text-button" onClick={() => setCreating(false)}>ยกเลิก</button></header><form className="assignment-form" onSubmit={(event) => void saveAssignment(event)}>{labSelector}{teamField}{groupSelector}<label>ชื่องาน<input maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} required/></label><label>คะแนนเต็ม<input type="number" min="0.01" step="0.01" max="9999999999.99" value={maxScore} onChange={(event) => setMaxScore(event.target.value)} required/></label>{rubricField}<label>กำหนดส่ง (วันสุดท้าย · เวลาไทย)<input type="date" value={dueOn} onChange={(event) => setDueOn(event.target.value)}/></label><label>คำชี้แจง <small>(ไม่บังคับ)</small><textarea maxLength={5000} rows={3} value={instructions} onChange={(event) => setInstructions(event.target.value)}/></label>{checklistField}<Button disabled={!title.trim() || !maxScore}>บันทึกงาน</Button></form></section>}
 
-    {selected && <section className="panel"><header className="panel-heading"><div><p className="eyebrow">{room.id && "งานในห้องเรียน"}{selected.archived ? " · เก็บแล้ว" : ""}</p>{editing ? <form className="assignment-form" onSubmit={(event) => void saveAssignment(event)}>{labSelector}{groupSelector}<label>ชื่องาน<input maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} required/></label><label>คะแนนเต็ม<input type="number" min="0.01" step="0.01" max="9999999999.99" value={maxScore} onChange={(event) => setMaxScore(event.target.value)} required/></label>{rubricField}<label>กำหนดส่ง (วันสุดท้าย · เวลาไทย)<input type="date" value={dueOn} onChange={(event) => setDueOn(event.target.value)}/></label><label>คำชี้แจง<textarea maxLength={5000} rows={3} value={instructions} onChange={(event) => setInstructions(event.target.value)}/></label>{checklistField}<div className="assignment-actions"><Button disabled={!title.trim() || !maxScore}>บันทึก</Button><Button type="button" tone="quiet" onClick={() => setEditing(false)}>ยกเลิก</Button></div></form> : <><h2>{selected.title}</h2>{linkedGroup && <p className="muted">ชุดกลุ่ม · {linkedGroup.title}</p>}{selected.teachableImageLab && <p>Teachable Machine · จำแนกรูปภาพ</p>}{selected.wioLab && <p>Wio Terminal · {wioLabs[selected.wioLab].title}</p>}<p className="muted">คะแนนเต็ม {Number(selected.maxScore)} คะแนน{selected.dueOn ? ` · กำหนดส่ง ${selected.dueOn} (สิ้นวันตามเวลาไทย)` : " · ไม่กำหนดวันส่ง"}</p>{selected.rubric?.length && <p className="muted">มีเกณฑ์ให้คะแนน {selected.rubric.length} ข้อ{selected.rubricLockedAt ? " · ล็อกแล้ว" : ""}</p>}{selected.instructions && <p className="muted assignment-instructions">{selected.instructions}</p>}</>}</div><div className="assignment-actions">{!editing && !selected.archived && <><button className="text-button" onClick={() => { setTitle(selected.title); setInstructions(selected.instructions); setChecklist((selected.submissionChecklist ?? []).join("\n")); setMaxScore(String(selected.maxScore)); setDueOn(selected.dueOn ?? ""); setRubricText((selected.rubric ?? []).map((criterion) => `${criterion.name} | ${criterion.maxPoints}`).join("\n")); setLab(selected.teachableImageLab ? teachableLab : selected.wioLab ?? ""); setGroupSetId(selected.groupSetId ?? ""); setEditing(true); }}>แก้ไข</button><button className="text-button" onClick={() => { setCopyTitle(`${selected.title} (สำเนา)`); setCopyDueOn(""); setCopying(true); }}>ทำสำเนา</button></>}{!editing && <Button tone="quiet" onClick={() => void archiveAssignment(!selected.archived)}>{selected.archived ? "นำกลับมา" : "เก็บงาน"}</Button>}</div></header>
+    {selected && <section className="panel"><header className="panel-heading"><div><p className="eyebrow">{room.id && "งานในห้องเรียน"}{selected.archived ? " · เก็บแล้ว" : ""}</p>{editing ? <form className="assignment-form" onSubmit={(event) => void saveAssignment(event)}>{labSelector}{teamField}{groupSelector}<label>ชื่องาน<input maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} required/></label><label>คะแนนเต็ม<input type="number" min="0.01" step="0.01" max="9999999999.99" value={maxScore} onChange={(event) => setMaxScore(event.target.value)} required/></label>{rubricField}<label>กำหนดส่ง (วันสุดท้าย · เวลาไทย)<input type="date" value={dueOn} onChange={(event) => setDueOn(event.target.value)}/></label><label>คำชี้แจง<textarea maxLength={5000} rows={3} value={instructions} onChange={(event) => setInstructions(event.target.value)}/></label>{checklistField}<div className="assignment-actions"><Button disabled={!title.trim() || !maxScore}>บันทึก</Button><Button type="button" tone="quiet" onClick={() => setEditing(false)}>ยกเลิก</Button></div></form> : <><h2>{selected.title}</h2>{linkedGroup && <p className="muted">ชุดกลุ่ม · {linkedGroup.title}{selected.teamSubmission ? " · ส่งโดยตัวแทน" : " · ส่งรายบุคคล"}</p>}{selected.teachableImageLab && <p>Teachable Machine · จำแนกรูปภาพ</p>}{selected.wioLab && <p>Wio Terminal · {wioLabs[selected.wioLab].title}</p>}<p className="muted">คะแนนเต็ม {Number(selected.maxScore)} คะแนน{selected.dueOn ? ` · กำหนดส่ง ${selected.dueOn} (สิ้นวันตามเวลาไทย)` : " · ไม่กำหนดวันส่ง"}</p>{selected.rubric?.length && <p className="muted">มีเกณฑ์ให้คะแนน {selected.rubric.length} ข้อ{selected.rubricLockedAt ? " · ล็อกแล้ว" : ""}</p>}{selected.instructions && <p className="muted assignment-instructions">{selected.instructions}</p>}</>}</div><div className="assignment-actions">{!editing && !selected.archived && <><button className="text-button" onClick={() => { setTitle(selected.title); setInstructions(selected.instructions); setChecklist((selected.submissionChecklist ?? []).join("\n")); setMaxScore(String(selected.maxScore)); setDueOn(selected.dueOn ?? ""); setRubricText((selected.rubric ?? []).map((criterion) => `${criterion.name} | ${criterion.maxPoints}`).join("\n")); setLab(selected.teachableImageLab ? teachableLab : selected.wioLab ?? ""); setGroupSetId(selected.groupSetId ?? ""); setTeamSubmission(selected.teamSubmission); setEditing(true); }}>แก้ไข</button><button className="text-button" onClick={() => { setCopyTitle(`${selected.title} (สำเนา)`); setCopyDueOn(""); setCopying(true); }}>ทำสำเนา</button></>}{!editing && <Button tone="quiet" onClick={() => void archiveAssignment(!selected.archived)}>{selected.archived ? "นำกลับมา" : "เก็บงาน"}</Button>}</div></header>
       {copying && <form className="assignment-form" onSubmit={(event) => void duplicateAssignment(event)}><h3>ทำสำเนา “{selected.title}”</h3><label>ชื่อสำเนา<input maxLength={120} value={copyTitle} onChange={(event) => setCopyTitle(event.target.value)} required/></label><label>กำหนดส่ง (ไม่บังคับ)<input type="date" value={copyDueOn} onChange={(event) => setCopyDueOn(event.target.value)}/></label><small>คัดลอกคำชี้แจง การตั้งค่าแล็บ รายการตรวจ และใบงานจากครู · ไม่คัดลอกกลุ่ม คะแนน หรือไฟล์ส่งงาน</small><div className="assignment-actions"><Button disabled={!copyTitle.trim()}>สร้างสำเนา</Button><Button type="button" tone="quiet" onClick={() => setCopying(false)}>ยกเลิก</Button></div></form>}
       {!editing && !creating && selected.wioLab && <WioDemo key={selected.id} preset={selected.wioLab} draftScope={`${teacherId}:assignment:${selected.id}`} />}
-      {!selected.archived && !editing && <form className="work-upload" onSubmit={(event) => void uploadFiles(event)}><label>ประเภทไฟล์<select value={kind} onChange={(event) => setKind(event.target.value as "worksheet" | "model")}><option value="worksheet">ใบงาน / เอกสาร</option><option value="model">โมเดลของนักเรียน</option></select></label>{kind === "model" && <label>นักเรียน<select value={studentId} onChange={(event) => setStudentId(event.target.value)} required><option value="">เลือกนักเรียน</option>{students.filter((student) => !student.archived).map((student) => <option value={student.id} key={student.id}>{student.studentNumber ?? "—"} · {student.displayName}{student.studentCode ? " · " + student.studentCode : ""}</option>)}</select></label>}<label className="work-file-input">เลือกไฟล์<input name="uploadFiles" type="file" accept={accept} multiple required/></label>{kind === "model" && <label className="work-file-input">ไฟล์สี MTL (ไม่บังคับ)<input name="materialFile" type="file" accept=".mtl"/><small>เลือกคู่กับ OBJ ไฟล์เดียว · สีพื้นผิวเท่านั้น ไม่รองรับรูป texture</small></label>}<Button disabled={uploading || (kind === "model" && !studentId)}>{uploading ? "กำลังอัปโหลด…" : "อัปโหลดไฟล์"}</Button><small>ไม่เกิน 50 MB รวม OBJ และ MTL · GLB/glTF รองรับรูปพื้นผิวฝังในไฟล์แบบ PNG, JPEG และ WebP ภาพนิ่ง · แนะนำ Blender → glTF Binary (.glb)</small></form>}
-      <AssignmentAssessment key={selected.id} classroomId={room.id} assignmentId={selected.id} lab={selected.wioLab} maxScore={selected.maxScore} rubric={selected.rubric} archived={selected.archived} onPreview={setPreview} onFilesChanged={() => { void loadAssignments(); }} refresh={assessmentRefresh}/>
+      {!selected.archived && !editing && <form className="work-upload" onSubmit={(event) => void uploadFiles(event)}><label>ประเภทไฟล์<select value={uploadKind} onChange={(event) => setKind(event.target.value as "worksheet" | "model")}><option value="worksheet">ใบงาน / เอกสาร</option>{!selected.teamSubmission && <option value="model">โมเดลของนักเรียน</option>}</select></label>{uploadKind === "model" && <label>นักเรียน<select value={studentId} onChange={(event) => setStudentId(event.target.value)} required><option value="">เลือกนักเรียน</option>{students.filter((student) => !student.archived).map((student) => <option value={student.id} key={student.id}>{student.studentNumber ?? "—"} · {student.displayName}{student.studentCode ? " · " + student.studentCode : ""}</option>)}</select></label>}<label className="work-file-input">เลือกไฟล์<input name="uploadFiles" type="file" accept={accept} multiple required/></label>{uploadKind === "model" && <label className="work-file-input">ไฟล์สี MTL (ไม่บังคับ)<input name="materialFile" type="file" accept=".mtl"/><small>เลือกคู่กับ OBJ ไฟล์เดียว · สีพื้นผิวเท่านั้น ไม่รองรับรูป texture</small></label>}<Button disabled={uploading || (uploadKind === "model" && !studentId)}>{uploading ? "กำลังอัปโหลด…" : "อัปโหลดไฟล์"}</Button><small>ไม่เกิน 50 MB รวม OBJ และ MTL · GLB/glTF รองรับรูปพื้นผิวฝังในไฟล์แบบ PNG, JPEG และ WebP ภาพนิ่ง · แนะนำ Blender → glTF Binary (.glb)</small></form>}
+      {selected.teamSubmission ? <AssignmentTeams key={selected.id} classroomId={room.id} assignmentId={selected.id}
+        maxScore={Number(selected.maxScore)} rubric={selected.rubric} archived={selected.archived} onChanged={() => { void loadAssignments(); }}
+        onPreview={(file) => setPreview({ ...file, studentName: null, studentId: null, studentSubmission: true })}/>
+        : <AssignmentAssessment key={selected.id} classroomId={room.id} assignmentId={selected.id} lab={selected.wioLab} maxScore={selected.maxScore} rubric={selected.rubric} archived={selected.archived} onPreview={setPreview} onFilesChanged={() => { void loadAssignments(); }} refresh={assessmentRefresh}/>}
       <h3 className="worksheet-heading">ใบงานที่แนบ</h3>
       {files.length ? <div className="work-file-list">{files.map((file) => <article className="work-file" key={file.id}><FileThumbnail file={file} onPreview={() => setPreview(file)}/><div className="work-file-copy"><strong>{file.originalName}</strong><small>ใบงาน · {formatDate(file.createdAt)} · {formatBytes(Number(file.sizeBytes))}</small></div><div className="work-file-actions"><a className="text-button" href={"/api/files/" + file.id + "/content"} target={file.mediaType === "application/pdf" || file.mediaType.startsWith("image/") ? "_blank" : undefined} rel="noreferrer" download={!file.mediaType.startsWith("image/") && file.mediaType !== "application/pdf" ? true : undefined}>เปิดไฟล์</a><button className="text-button subdued" onClick={() => void removeFile(file)}>ลบ</button></div></article>)}</div> : <p className="muted assignment-empty">ยังไม่มีใบงานแนบ</p>}
     </section>}

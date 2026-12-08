@@ -1,3 +1,4 @@
+import { checkAssignmentTeams } from "./test-fixtures/assignment-teams";
 import { syntheticTeachableArchive } from "./test-fixtures/teachable-image";
 import { teachableImageMediaType } from "./teachable-image";
 import { syntheticWebPModel } from "./test-fixtures/gltf";
@@ -37,6 +38,8 @@ describe("student submission API", () => {
     test.skip("set CLASSROOM_TEST_DATABASE_URL to an isolated migrated PostgreSQL database", () => {});
     return;
   }
+
+  test("shares one team submission and grade with individual score adjustments", () => checkAssignmentTeams(databaseUrl), 30_000);
 
   test("keeps class membership and file access private while accepting append-only uploads", async () => {
     process.env.DATABASE_URL = databaseUrl;

@@ -142,7 +142,7 @@ export const galleryRoutes = new Elysia({ prefix: "/api" })
     await sql`INSERT INTO classroom.gallery_worlds(classroom_id,enabled) VALUES(${params.classroomId},false) ON CONFLICT DO NOTHING`;
     const students = await sql`SELECT student_id AS "studentId", account_id IS NOT NULL AS "accountLinked", display_name AS "displayName", student_number AS "studentNumber", student_entry_mode AS "entryMode", required_assignment_id AS "requiredAssignmentId", required_assignment_title AS "requiredAssignmentTitle", has_submission AS "hasSubmission", approved, entry_allowed AS "entryAllowed" FROM classroom.gallery_student_entry WHERE classroom_id=${params.classroomId} ORDER BY student_number NULLS LAST, display_name, student_id`;
     const [world] = await sql<{ mode: "submission" | "approval" }[]>`SELECT student_entry_mode AS mode FROM classroom.gallery_worlds WHERE classroom_id=${params.classroomId}`;
-    const [assignment] = await sql<{ id: string; title: string }[]>`SELECT id, title FROM classroom.assignments WHERE classroom_id=${params.classroomId} AND archived_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1`;
+    const [assignment] = await sql<{ id: string; title: string }[]>`SELECT id, title FROM classroom.assignments WHERE classroom_id=${params.classroomId} AND archived_at IS NULL AND NOT team_submission ORDER BY created_at DESC, id DESC LIMIT 1`;
     return { mode: world.mode, requiredAssignmentId: assignment?.id ?? null, requiredAssignmentTitle: assignment?.title ?? null, students };
   })
   .put("/classrooms/:classroomId/gallery/access", async ({ params, body, request }) => {

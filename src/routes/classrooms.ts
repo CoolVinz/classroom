@@ -224,9 +224,16 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
         await tx`DELETE FROM classroom.gallery_tickets WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         await tx`DELETE FROM classroom.files WHERE classroom_id = ${params.classroomId} AND student_id = ${params.studentId}`;
         await tx`DELETE FROM classroom.students WHERE id = ${params.studentId} AND classroom_id = ${params.classroomId}`;
-        if (student.scopedAccountId) await tx`DELETE FROM classroom.student_accounts
-          WHERE id = ${student.scopedAccountId}
-            AND ${params.classroomId} IN (test_classroom_id, password_classroom_id)`;
+        if (student.scopedAccountId) {
+          await tx`UPDATE classroom.files f SET submitted_by_account_id = NULL
+            FROM classroom.student_accounts a
+            WHERE f.assignment_team_id IS NOT NULL AND f.submitted_by_account_id = a.id
+              AND a.id = ${student.scopedAccountId}
+              AND ${params.classroomId} IN (a.test_classroom_id, a.password_classroom_id)`;
+          await tx`DELETE FROM classroom.student_accounts
+            WHERE id = ${student.scopedAccountId}
+              AND ${params.classroomId} IN (test_classroom_id, password_classroom_id)`;
+        }
       });
     } catch (error) {
       for (const file of staged) {
@@ -264,8 +271,9 @@ export const classroomRoutes = new Elysia({ prefix: "/api" })
       LEFT JOIN classroom.lessons l ON l.classroom_id = s.classroom_id AND l.lesson_date = ${date}::date AND l.cancelled_at IS NULL
       LEFT JOIN LATERAL (
         SELECT f.created_at AS submitted_at FROM classroom.files f
-        WHERE p.student_id IS NULL AND f.classroom_id = s.classroom_id AND f.student_id = s.id
-          AND f.submitted_by_account_id IS NOT NULL AND f.kind IN ('model', 'submission')
+        WHERE p.student_id IS NULL AND f.classroom_id = s.classroom_id AND (
+          f.student_id = s.id OR (f.assignment_team_id IS NOT NULL AND f.submitted_by_account_id = s.account_id)
+        ) AND f.submitted_by_account_id IS NOT NULL AND f.kind IN ('model', 'submission')
           AND f.created_at >= l.starts_at AND f.created_at < l.ends_at
         ORDER BY f.created_at LIMIT 1
       ) evidence ON true

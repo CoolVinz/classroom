@@ -121,7 +121,9 @@ export async function saveFileThumbnail(fileId: string, bytes: Uint8Array, role:
             JOIN classroom.assignments a ON a.id = f.assignment_id AND a.classroom_id = s.classroom_id
             JOIN classroom.classrooms c ON c.id = s.classroom_id
             WHERE s.classroom_id = f.classroom_id AND s.account_id = ${accountId}
-              AND (f.kind = 'worksheet' OR f.student_id = s.id)
+              AND (f.kind = 'worksheet' OR f.student_id = s.id OR EXISTS (
+                SELECT 1 FROM classroom.assignment_team_members m WHERE m.team_id = f.assignment_team_id AND m.student_id = s.id
+              ))
               AND s.archived_at IS NULL AND c.archived_at IS NULL AND a.archived_at IS NULL
           ))
         ) FOR UPDATE OF f

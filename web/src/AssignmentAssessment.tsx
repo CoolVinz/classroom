@@ -35,7 +35,7 @@ type PublishPreview = {
 };
 type AssessmentEdits = { key: string; scores?: string[]; feedback?: string };
 
-function validScoreInput(value: string, maximum: number) {
+export function validScoreInput(value: string, maximum: number) {
   const score = Number(value);
   return value !== "" && score >= 0 && score <= maximum && hasTwoDecimalPlaces(score);
 }
@@ -342,7 +342,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
   </section>;
 }
 
-function ScoreField({ name, maximum, value, onChange, readOnly }: {
+export function ScoreField({ name, maximum, value, onChange, readOnly }: {
   name: string; maximum: number; value: string; onChange: (value: string) => void; readOnly: boolean;
 }) {
   const id = useId();
