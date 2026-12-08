@@ -30,6 +30,8 @@ Teachers can view numbered source or run each saved sketch read-only in the Wio 
 
 Assignments can also use **Teachable Machine · จำแนกรูปภาพ**. Under **ฝึกโมเดล**, name 2–6 classes. Use **ถ่ายรูป** for the phone camera or **เลือกรูปฝึก** for existing images. Review the thumbnails and add 5–50 photos per class before training. Test the model with a new photo or the camera, then download the Classroom ZIP or choose **ส่งโมเดล**. Under **นำเข้าโมเดล**, open a Classroom ZIP, a TensorFlow.js ZIP exported from a Teachable Machine Image Project, or a hosted Teachable Machine model link. Teachers open **ทดสอบโมเดล** from the student's submission list and mark it through the existing score and feedback form. [Teachable Machine Image export format](https://github.com/googlecreativelab/teachablemachine-community/tree/master/libraries/image)
 
+In the live model tester, **เปิดกล้อง** prefers the rear camera and falls back to the available camera. Use **กล้องหน้า** or **กล้องหลัง** to switch on supported browsers. Predictions resume from the new camera with the same model.
+
 ## Workflows and rules
 
 - Teachers create or edit an assignment and attach one or more worksheet files. The optional **ชุดกลุ่ม** selector links an open or locked group set from that classroom. Students see their current team and can submit even while unassigned. Uploads and marks remain individual. The gallery can gather that assignment’s eligible 3D files into pavilions using current membership (MOD-007).

@@ -11,6 +11,8 @@ type Props = {
 };
 type Pending = { resolve: (result: ImageLabResult) => void; reject: (reason: Error) => void; timeout: number };
 type Loaded = ImageLabModel & { name: string };
+const cameraLabels = { user: "กล้องหน้า", environment: "กล้องหลัง" } as const;
+type CameraFacing = keyof typeof cameraLabels;
 
 const cancelled = () => new DOMException("ยกเลิกการทดสอบ", "AbortError");
 
@@ -23,6 +25,7 @@ export default function TeachableImageLab({ saved, trained, disabled = false, on
   const [testImage, setTestImage] = useState(false);
   const [testing, setTesting] = useState(false);
   const [camera, setCamera] = useState<"off" | "starting" | "on">("off");
+  const [cameraFacing, setCameraFacing] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
   const [downloadUrl, setDownloadUrl] = useState("");
@@ -41,6 +44,7 @@ export default function TeachableImageLab({ saved, trained, disabled = false, on
     stream.current?.getTracks().forEach((track) => track.stop());
     stream.current = null;
     if (video.current) video.current.srcObject = null;
+    setCameraFacing(undefined);
     setCamera("off");
   }
 
@@ -142,19 +146,45 @@ export default function TeachableImageLab({ saved, trained, disabled = false, on
     } finally { bitmap?.close(); if (active === revision.current) setTesting(false); }
   }
 
-  async function startCamera() {
-    if (!model || !video.current || camera !== "off" || testing) return;
-    const player = video.current, size = model.imageSize, id = ++cameraSession.current;
+  async function startCamera(facing?: CameraFacing) {
+    if (!model || !video.current || testing || controlsLocked || document.hidden ||
+        camera !== (facing ? "on" : "off")) return;
+    const previous = facing ? stream.current?.getVideoTracks()[0]?.getSettings() : undefined;
+    stopCamera();
+    const player = video.current, size = model.imageSize, id = cameraSession.current;
     setError(""); setTestImage(false); setPrediction([]); setCamera("starting");
     try {
-      if (!navigator.mediaDevices?.getUserMedia) throw new Error("กล้องไม่พร้อมใช้งาน กรุณาทดสอบด้วยรูปภาพ");
-      const media = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
+      const devices = navigator.mediaDevices;
+      if (!devices?.getUserMedia) throw new Error("Camera is unavailable");
+      const videoSize = { width: { ideal: 640 }, height: { ideal: 480 } };
+      let media: MediaStream;
+      let selected = facing;
+      try {
+        media = await devices.getUserMedia({
+          video: { ...videoSize, facingMode: facing ? { exact: facing } : { ideal: "environment" } },
+          audio: false,
+        });
+      } catch (reason) {
+        if (!facing || !(reason instanceof DOMException) ||
+            (reason.name !== "NotFoundError" && reason.name !== "OverconstrainedError")) throw reason;
+        if (id !== cameraSession.current || document.hidden) return;
+        setError(`ไม่พบ${cameraLabels[facing]}ที่ใช้งานได้`);
+        selected = undefined;
+        const previousCamera = previous?.deviceId ? { deviceId: { exact: previous.deviceId } }
+          : { facingMode: previous?.facingMode };
+        media = await devices.getUserMedia({
+          video: { ...videoSize, ...previousCamera },
+          audio: false,
+        });
+      }
       if (id !== cameraSession.current || document.hidden) { media.getTracks().forEach((track) => track.stop()); return; }
       stream.current = media;
-      media.getVideoTracks()[0]?.addEventListener("ended", () => { if (id === cameraSession.current) stopCamera(); }, { once: true });
+      const track = media.getVideoTracks()[0];
+      track?.addEventListener("ended", () => { if (id === cameraSession.current) stopCamera(); }, { once: true });
       player.srcObject = media;
       await player.play();
       if (id !== cameraSession.current) return;
+      setCameraFacing(track?.getSettings().facingMode ?? selected);
       setCamera("on");
       async function sample() {
         if (id !== cameraSession.current || document.hidden) return;
@@ -220,7 +250,12 @@ export default function TeachableImageLab({ saved, trained, disabled = false, on
         }}/></label>
         {camera === "off"
           ? <button type="button" className="button button-quiet" disabled={controlsLocked || testing} onClick={() => void startCamera()}>เปิดกล้อง</button>
-          : <button type="button" className="button button-quiet" onClick={stopCamera}>{camera === "starting" ? "ยกเลิกการเปิดกล้อง" : "ปิดกล้อง"}</button>}
+          : <button type="button" className="button button-quiet" onClick={stopCamera}>ปิดกล้อง</button>}
+        {camera !== "off" && navigator.mediaDevices?.getSupportedConstraints().facingMode &&
+          (["user", "environment"] as const).map((facing) =>
+            <button key={facing} type="button" className={cameraFacing === facing ? "button button-primary" : "button button-quiet"}
+              disabled={controlsLocked || camera === "starting"} aria-pressed={cameraFacing === facing}
+              onClick={() => { if (cameraFacing !== facing) void startCamera(facing); }}>{cameraLabels[facing]}</button>)}
       </div>
       <small className="muted">ภาพทดสอบและภาพจากกล้องประมวลผลในเบราว์เซอร์ของคุณ</small>
       {testing && <p role="status">กำลังทดสอบรูปภาพ…</p>}
