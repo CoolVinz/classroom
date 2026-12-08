@@ -822,7 +822,7 @@ export function GalleryWorld({ classroomId, user, close, logout }: { classroomId
         const position = avatarMeshes.get(id)?.position;
         if (position) aimTargets.push({ kind: "avatar", x: position.x, y: position.y, z: position.z });
       }
-      if (!teacher && currentCycle?.status === "running") {
+      if ((own.trainSeat ?? -1) < 0 && currentCycle?.status === "running") {
         const targets = room.state.cycleTargets as ReadonlyMap<string, { kind: "cleanup" | "zombie"; x: number; z: number; carrier: string }>;
         const holding = currentCycle.phase === "day" && [...targets.values()].some((target) => target.carrier === room.sessionId);
         for (const target of targets.values()) {

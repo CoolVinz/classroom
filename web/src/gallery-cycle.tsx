@@ -27,8 +27,8 @@ export function CycleHud({ cycle, student, spells, earned, holding, targetCount,
     {cycle.status === "running" && (waitingForStudent
       ? <small>รอนักเรียนลงมาเดินในโลก</small>
       : targetCount === 0 && <small>กำลังหาจุดเกิดใกล้ผู้เล่น</small>)}
-    {student && <small>{holding ? "นำขยะไปใส่ถังสีเขียว" : !spells ? "ซื้อคาถาที่ร้านค้าแต้ม" : cycle.phase === "night" ? "เล็งไปที่ซอมบี้ · วงสีฟ้าเป็นเขตปลอดภัยจากซอมบี้" : "เล็งไม้กายสิทธิ์ไปที่ขยะ"}</small>}
-    {holding && <button type="button" className="button button-quiet" onClick={drop}>วางขยะ</button>}
+    {cycle.status === "running" && <small>{holding ? "นำขยะไปใส่ถังสีเขียว" : student && !spells ? "ซื้อคาถาที่ร้านค้าแต้ม" : cycle.phase === "night" ? (student ? "เล็งไปที่ซอมบี้ · วงสีฟ้าเป็นเขตปลอดภัยจากซอมบี้" : "เล็งไม้กายสิทธิ์ไปที่ซอมบี้") : "เล็งไม้กายสิทธิ์ไปที่ขยะ"}</small>}
+    {holding && <button type="button" className="button button-quiet" disabled={cycle.status !== "running"} onClick={drop}>วางขยะ</button>}
   </aside>;
 }
 
