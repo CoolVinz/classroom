@@ -12,7 +12,7 @@ type Rubric = { name: string; maxPoints: number }[];
 type Mark = { score: number; criterionScores?: number[] };
 type Override = Mark & { studentId: string };
 type Draft = Mark & { feedback: string; reviewedFileIds: string[]; overrides: Override[] };
-type Assignment = { groupSetId: string; maxScore: number; rubric: Rubric | null };
+type Assignment = { graded: boolean; groupSetId: string; maxScore: number; rubric: Rubric | null };
 const path = "/classrooms/:classroomId/assignments/:assignmentId/teams";
 const uuid = t.String({ format: "uuid" });
 const scope = { classroomId: uuid, assignmentId: uuid };
@@ -23,7 +23,7 @@ const mark = { score: t.Number({ minimum: 0, maximum: 9999999999.99 }),
 
 async function assignment(db: postgres.ISql, params: Scope, ownerId: string, lock = false) {
   const [row] = await db<Assignment[]>`
-    SELECT a.group_set_id AS "groupSetId", a.max_score::float8 AS "maxScore", a.rubric
+    SELECT a.group_set_id AS "groupSetId", a.max_score::float8 AS "maxScore", a.rubric, a.graded
     FROM classroom.assignments a JOIN classroom.classrooms c ON c.id = a.classroom_id
     WHERE a.id = ${params.assignmentId} AND c.id = ${params.classroomId} AND c.owner_id = ${ownerId}
       AND c.archived_at IS NULL AND a.team_submission
@@ -156,6 +156,7 @@ export const assignmentTeamRoutes = new Elysia({ prefix: "/api" })
     return sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(870010022)`;
       const item = await assignment(tx, params, actor.id, true);
+      if (!item.graded) throw new HttpError(409, "งานนี้ไม่คิดคะแนน");
       await team(tx, params, body.revision);
       await verifyFiles(tx, params.teamId, body.reviewedFileIds);
       const members = await memberIds(tx, params.teamId);
@@ -176,6 +177,7 @@ export const assignmentTeamRoutes = new Elysia({ prefix: "/api" })
     return sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(870010022)`;
       const item = await assignment(tx, params, actor.id, true);
+      if (!item.graded) throw new HttpError(409, "งานนี้ไม่คิดคะแนน");
       const current = await team(tx, params, body.revision);
       const draft = current.draft;
       if (!draft) throw new HttpError(409, "บันทึกคะแนนกลุ่มก่อนเผยแพร่");

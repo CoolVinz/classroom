@@ -1942,17 +1942,17 @@ describe("student submission API", () => {
       await sql`INSERT INTO classroom.assignment_assessments (classroom_id, assignment_id, student_id,
           published_score, published_max_score, published_feedback, published_reviewed_file_ids, published_revision, published_at)
         VALUES (${emptyRoom}, ${newer}, ${supported}, 20, 100, '', '{}', 1, NOW())`;
-      async function uploadReportSubmission() {
+      async function uploadReportSubmission(content: string) {
         const body = new FormData();
-        body.set("file", new File(["%PDF-1.7\nwork"], "design.pdf", { type: "application/pdf" }));
+        body.set("file", new File(["%PDF-1.7\n" + content], "design.pdf", { type: "application/pdf" }));
         const response = await app.handle(new Request(`http://localhost/api/student/classrooms/${emptyRoom}/assignments/${older}/files`, {
           method: "POST", headers: studentHeaders, body,
         }));
         expect(response.status).toBe(200);
         return (await response.json() as { id: string }).id;
       }
-      const firstCopy = await uploadReportSubmission();
-      const secondCopy = await uploadReportSubmission();
+      const firstCopy = await uploadReportSubmission("work");
+      const secondCopy = await uploadReportSubmission("work v2");
       const supportedRow = { studentId: supported, studentNumber: 2, studentCode: "0002", displayName: "Teacher upload", missingAssignmentIds: [newer] };
       const independentRow = { studentId: independent, studentNumber: 10, studentCode: "0010", displayName: "Student upload", missingAssignmentIds: [newer] };
       const unnumberedRow = { studentId: unnumbered, studentNumber: null, studentCode: "0042", displayName: "No number", missingAssignmentIds: [newer, older] };

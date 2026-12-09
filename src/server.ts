@@ -18,6 +18,7 @@ import { journalRoutes } from "./routes/journals";
 import { studentPasswordRoutes } from "./routes/student-password";
 import { studentAuthRoutes } from "./routes/student-auth";
 import { testStudentRoutes } from "./routes/test-students";
+import { submissionDuplicateRoutes } from "./routes/submission-duplicates";
 import { studentCourseworkRoutes } from "./routes/student-coursework";
 import { attendanceScheduleRoutes } from "./routes/attendance-schedule";
 import { studentAttendanceRoutes } from "./routes/student-attendance";
@@ -66,6 +67,7 @@ const app = new Elysia({ serve: { maxRequestBodySize: maxUploadBytes() + 1024 * 
   .use(catchUpCardRoutes)
   .use(journalRoutes)
   .use(studentCourseworkRoutes)
+  .use(submissionDuplicateRoutes)
   .use(studentAttendanceRoutes)
   .use(quizRoutes)
   .use(aiImportRoutes)

@@ -1,3 +1,4 @@
+import { submissionColumns, submissionFingerprint, storedSubmissionFingerprint, type Submission } from "../submission-fingerprint";
 import { linkApprovedRosterRows, rosterRoomsForEmail } from "../roster-linking";
 import { lockAttendanceDay, recordArrival } from "../attendance-arrival";
 import { wioSketchMediaType, type WioLabId } from "../wio-labs";
@@ -52,7 +53,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
     const actor = await requireStudent(request);
     return sql`
       SELECT a.id AS "assignmentId", a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
-        gs.id AS "groupSetId", a.team_submission AS "teamSubmission",
+        gs.id AS "groupSetId", a.team_submission AS "teamSubmission", a.graded, a.material_links AS "materialLinks",
         CASE WHEN a.team_submission THEN team.name ELSE g.name END AS "groupName",
         representative.display_name AS "representativeName",
         COALESCE(team.representative_id = s.id, FALSE) AS "canSubmitForTeam",
@@ -71,7 +72,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
       LEFT JOIN classroom.group_sets gs ON gs.id = a.group_set_id AND gs.status IN ('open', 'locked')
       LEFT JOIN classroom.group_memberships gm ON gm.group_set_id = gs.id AND gm.student_id = s.id
       LEFT JOIN classroom.student_groups g ON g.group_set_id = gm.group_set_id AND g.id = gm.group_id
-      LEFT JOIN classroom.assignment_assessments q ON q.assignment_id = a.id AND q.student_id = s.id
+      LEFT JOIN classroom.assignment_assessments q ON q.assignment_id = a.id AND q.student_id = s.id AND a.graded
       LEFT JOIN classroom.assignment_team_members m ON m.assignment_id = a.id AND m.student_id = s.id
       LEFT JOIN classroom.assignment_teams team ON team.id = m.team_id
       LEFT JOIN classroom.students representative ON representative.id = team.representative_id AND representative.archived_at IS NULL
@@ -133,6 +134,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
     const material = body.materialFile ? await validateMaterialUpload(body.materialFile, body.file.size) : null;
     if (material && (valid.kind !== "model" || !valid.originalName.toLowerCase().endsWith(".obj"))) throw new HttpError(422, "ไฟล์ MTL ใช้คู่กับไฟล์ OBJ เท่านั้น");
     const originalName = basename(valid.originalName);
+    const fingerprint = await submissionFingerprint(body.file, body.materialFile);
     const id = randomUUID();
     const storageName = id;
     const materialStorageName = material ? id + ".mtl" : null;
@@ -147,7 +149,7 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
     try {
       await Bun.write(tempPath, body.file);
       if (materialTempPath && body.materialFile) await Bun.write(materialTempPath, body.materialFile);
-      await sql.begin(async (tx) => {
+      const receipt = await sql.begin(async (tx) => {
         await tx.unsafe("SELECT pg_advisory_xact_lock(870010022)");
         const [{ receivedAt }] = await tx<{ receivedAt: string }[]>`SELECT clock_timestamp()::text AS "receivedAt"`;
         const [lesson] = await tx<{ date: string }[]>`
@@ -186,6 +188,23 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         if (valid.mediaType === teachableImageMediaType && !membership.teachableImageLab) {
           throw new HttpError(422, "ส่งโมเดลนี้ได้เฉพาะงาน Teachable Machine");
         }
+        const earlier = await tx<Submission[]>`
+          SELECT ${submissionColumns(tx)} FROM classroom.files f
+          WHERE f.classroom_id = ${params.classroomId} AND f.assignment_id = ${params.assignmentId}
+            AND f.kind IN ('model', 'submission')
+            AND f.media_type = ${valid.mediaType} AND f.size_bytes = ${body.file.size}
+            AND f.material_size_bytes IS NOT DISTINCT FROM ${body.materialFile?.size ?? null}::bigint
+            AND (f.submission_fingerprint IS NULL OR f.submission_fingerprint = ${fingerprint})
+            AND (f.assignment_team_id = ${teamId} OR (f.student_id = ${studentId} AND f.submitted_by_account_id = ${actor.id}))
+          ORDER BY f.created_at, f.work_version, f.id
+        `;
+        for (const file of earlier) {
+          if (await storedSubmissionFingerprint(tx, file) === fingerprint) {
+            return { id: file.id, originalName: file.originalName, mediaType: file.mediaType,
+              sizeBytes: Number(file.sizeBytes), materialAvailable: Boolean(file.materialStorageName),
+              createdAt: file.createdAt, alreadySubmitted: true };
+          }
+        }
         const [usage] = await tx<{ used: string }[]>`
           SELECT ((SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +
             (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) +
@@ -198,17 +217,23 @@ export const studentCourseworkRoutes = new Elysia({ prefix: "/api/student" })
         await tx`
           INSERT INTO classroom.files
             (id, classroom_id, assignment_id, student_id, assignment_team_id, submitted_by_account_id,
-              uploaded_by, kind, original_name, storage_name, media_type, size_bytes, material_storage_name, material_original_name, material_size_bytes, created_at)
+              uploaded_by, kind, original_name, storage_name, media_type, size_bytes, material_storage_name, material_original_name, material_size_bytes, created_at, submission_fingerprint)
           VALUES (${id}, ${params.classroomId}, ${params.assignmentId}, ${teamId ? null : studentId}, ${teamId},
             ${actor.id}, NULL, ${valid.kind === "model" ? "model" : "submission"},
-            ${originalName}, ${storageName}, ${valid.mediaType}, ${body.file.size}, ${materialStorageName}, ${material?.originalName ?? null}, ${body.materialFile?.size ?? null}, ${receivedAt}::timestamptz)
+            ${originalName}, ${storageName}, ${valid.mediaType}, ${body.file.size}, ${materialStorageName}, ${material?.originalName ?? null}, ${body.materialFile?.size ?? null}, ${receivedAt}::timestamptz, ${fingerprint})
         `;
         if (lesson) {
           await lockAttendanceDay(tx, params.classroomId, studentId, lesson.date);
           await recordArrival(tx, params.classroomId, studentId, lesson.date, receivedAt, "submission");
         }
+        return { id, originalName, mediaType: valid.mediaType, sizeBytes: body.file.size, materialAvailable: Boolean(material),
+          createdAt: receivedAt, alreadySubmitted: false };
       });
-      return { id, originalName, mediaType: valid.mediaType, sizeBytes: body.file.size, materialAvailable: Boolean(material) };
+      if (receipt.alreadySubmitted) {
+        await rm(tempPath, { force: true }).catch(() => {});
+        if (materialTempPath) await rm(materialTempPath, { force: true }).catch(() => {});
+      }
+      return receipt;
     } catch (error) {
       await rm(tempPath, { force: true }).catch(() => {});
       if (materialTempPath) await rm(materialTempPath, { force: true }).catch(() => {});

@@ -552,51 +552,73 @@ export async function saveStudentWorkingFile(input: {
   }
 }
 
-export async function deleteStoredFile(fileId: string, scope: { teacherId: string } | { studentAccountId: string }) {
+export type StoredRemoval = {
+  id: string; storageName: string; materialStorageName: string | null; thumbnailMediaType: "image/png" | "image/webp" | null;
+};
+
+export async function deleteStoredFiles(select: (tx: import("postgres").TransactionSql) => Promise<StoredRemoval[]>) {
   const root = uploadRoot();
-  const teacherId = "teacherId" in scope ? scope.teacherId : null;
-  const studentAccountId = "studentAccountId" in scope ? scope.studentAccountId : null;
-  const staged: { path: string; tombstone: string }[] = [];
+  const staged: { id: string; path: string; tombstone: string }[] = [];
   const { sql } = await import("./db/client");
+  let removed: string[];
   try {
-    await sql.begin(async (tx) => {
+    removed = await sql.begin(async (tx) => {
       await tx`SELECT pg_advisory_xact_lock(870010022)`;
-      const [file] = await tx<{ storageName: string; materialStorageName: string | null; thumbnailMediaType: "image/png" | "image/webp" | null }[]>`
-        SELECT f.storage_name AS "storageName", f.material_storage_name AS "materialStorageName", f.thumbnail_media_type AS "thumbnailMediaType"
-        FROM classroom.files f JOIN classroom.classrooms c ON c.id = f.classroom_id
-        WHERE f.id = ${fileId} AND (
-          (${teacherId}::uuid IS NOT NULL AND c.owner_id = ${teacherId})
-          OR (${studentAccountId}::uuid IS NOT NULL AND f.kind IN ('working', 'journal')
-            AND c.archived_at IS NULL
-            AND EXISTS (SELECT 1 FROM classroom.students s JOIN classroom.assignments a ON a.id = f.assignment_id
-              WHERE s.id = f.student_id AND s.account_id = ${studentAccountId}
-                AND s.classroom_id = f.classroom_id AND s.archived_at IS NULL AND a.archived_at IS NULL
-                AND (f.kind = 'working' OR EXISTS (SELECT 1 FROM classroom.assignment_journal_images ji
-                  JOIN classroom.assignment_journal_entries je ON je.id = ji.entry_id WHERE ji.file_id = f.id AND je.student_id = s.id))))
-        ) FOR UPDATE OF f
-      `;
-      if (!file) throw new HttpError(404, "ไม่พบไฟล์นี้");
-      const paths = [resolve(root, file.storageName), ...(file.materialStorageName ? [resolve(root, file.materialStorageName)] : []), ...(file.thumbnailMediaType ? [uploadThumbnailPath(fileId, file.thumbnailMediaType)] : [])];
-      for (const path of paths) {
-        const tombstone = path + ".deleting";
-        staged.push({ path, tombstone });
-        try { await rename(path, tombstone); }
-        catch (error) {
-          if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
+      const files = await select(tx);
+      for (const file of files) {
+        const paths = [resolve(root, file.storageName), ...(file.materialStorageName ? [resolve(root, file.materialStorageName)] : []),
+          ...(file.thumbnailMediaType ? [uploadThumbnailPath(file.id, file.thumbnailMediaType)] : [])];
+        for (const path of paths) {
+          const tombstone = path + ".deleting";
+          staged.push({ id: file.id, path, tombstone });
+          try { await rename(path, tombstone); }
+          catch (error) {
+            if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) throw error;
+          }
         }
       }
-      await tx`DELETE FROM classroom.files WHERE id = ${fileId}`;
+      const ids = files.map(({ id }) => id);
+      if (ids.length) await tx`DELETE FROM classroom.files WHERE id = ANY(${ids}::uuid[])`;
+      return ids;
     });
   } catch (error) {
     try {
-      const [record] = await sql`SELECT id FROM classroom.files WHERE id = ${fileId}`;
-      for (const file of staged) {
-        if (record) await rename(file.tombstone, file.path).catch(() => {});
-        else await rm(file.tombstone, { force: true }).catch(() => {});
+      const ids = [...new Set(staged.map(({ id }) => id))];
+      if (ids.length) {
+        const records = await sql<{ id: string }[]>`SELECT id FROM classroom.files WHERE id = ANY(${ids}::uuid[])`;
+        const present = new Set(records.map(({ id }) => id));
+        for (const file of staged) {
+          if (present.has(file.id)) await rename(file.tombstone, file.path).catch(() => {});
+          else await rm(file.tombstone, { force: true }).catch(() => {});
+        }
       }
     } catch { /* Startup reconciliation resolves staged files if the transaction result is unknown. */ }
     throw error;
   }
   const cleanup = await Promise.all(staged.map((file) => rm(file.tombstone, { force: true }).then(() => false, () => true)));
-  return { ok: true, cleanupPending: cleanup.some(Boolean) };
+  return { ok: true, removed, cleanupPending: cleanup.some(Boolean) };
+}
+
+export async function deleteStoredFile(fileId: string, scope: { teacherId: string } | { studentAccountId: string }) {
+  const teacherId = "teacherId" in scope ? scope.teacherId : null;
+  const studentAccountId = "studentAccountId" in scope ? scope.studentAccountId : null;
+  const { ok, cleanupPending } = await deleteStoredFiles(async (tx) => {
+    const [file] = await tx<StoredRemoval[]>`
+      SELECT f.id, f.storage_name AS "storageName", f.material_storage_name AS "materialStorageName", f.thumbnail_media_type AS "thumbnailMediaType"
+      FROM classroom.files f JOIN classroom.classrooms c ON c.id = f.classroom_id
+      WHERE f.id = ${fileId} AND (
+        (${teacherId}::uuid IS NOT NULL AND c.owner_id = ${teacherId})
+        OR (${studentAccountId}::uuid IS NOT NULL AND f.kind IN ('working', 'journal')
+          AND c.archived_at IS NULL
+          AND EXISTS (SELECT 1 FROM classroom.students s JOIN classroom.assignments a ON a.id = f.assignment_id
+            WHERE s.id = f.student_id AND s.account_id = ${studentAccountId}
+              AND s.classroom_id = f.classroom_id AND s.archived_at IS NULL AND a.archived_at IS NULL
+              AND (f.kind = 'working' OR EXISTS (SELECT 1 FROM classroom.assignment_journal_images ji
+                JOIN classroom.assignment_journal_entries je ON je.id = ji.entry_id WHERE ji.file_id = f.id AND je.student_id = s.id))))
+      ) FOR UPDATE OF f
+    `;
+    if (!file) throw new HttpError(404, "ไม่พบไฟล์นี้");
+    return [file];
+  });
+  return { ok, cleanupPending };
 }

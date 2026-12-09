@@ -1,3 +1,5 @@
+import { SubmissionDuplicates } from "./SubmissionDuplicates";
+import { AssignmentMaterialLinks, type MaterialLink } from "./AssignmentMaterialLinks";
 import { StudentHelpQueue, SubmissionChecklist } from "./SupportTools";
 import { StudioIcon } from "./StudioIcon";
 import { teachableImageMediaType } from "../../src/teachable-image";
@@ -18,7 +20,8 @@ const TeachableImageLab = lazy(() => import("./TeachableImageLab"));
 const TeachableAssignmentLab = lazy(() => import("./TeachableAssignmentLab"));
 export type StudentUser = { id: string; username: string; displayName: string; role: "student"; isTester?: boolean };
 type ClassroomMembership = { classroomId: string; classroomName: string };
-type Assignment = { assignmentId: string; classroomId: string; classroomName: string; title: string; instructions: string; submissionChecklist: string[]; dueOn: string | null; firstSubmissionAt: string | null; firstSubmissionLate: boolean; publishedRubric: { name: string; maxPoints: number }[] | null; publishedCriterionScores: number[] | null; wioLab: WioLabId | null; teachableImageLab: boolean; groupSetId: string | null; groupName: string | null; teamSubmission: boolean; representativeName: string | null; canSubmitForTeam: boolean; submissionCount: number; publishedScore: number | string | null; publishedMaxScore: number | string | null; publishedFeedback: string | null; publishedAt: string | null; newWork: boolean };
+export type SubmissionReceipt = { id: string; originalName: string; createdAt: string; alreadySubmitted: boolean; mediaType: string; materialAvailable: boolean };
+type Assignment = { graded: boolean; materialLinks: MaterialLink[]; assignmentId: string; classroomId: string; classroomName: string; title: string; instructions: string; submissionChecklist: string[]; dueOn: string | null; firstSubmissionAt: string | null; firstSubmissionLate: boolean; publishedRubric: { name: string; maxPoints: number }[] | null; publishedCriterionScores: number[] | null; wioLab: WioLabId | null; teachableImageLab: boolean; groupSetId: string | null; groupName: string | null; teamSubmission: boolean; representativeName: string | null; canSubmitForTeam: boolean; submissionCount: number; publishedScore: number | string | null; publishedMaxScore: number | string | null; publishedFeedback: string | null; publishedAt: string | null; newWork: boolean };
 type StudentFile = { id: string; teamFile?: boolean; kind: "worksheet" | "model" | "submission" | "working"; originalName: string; mediaType: string; sizeBytes: number | string; createdAt: string; late?: boolean; studentSubmission: boolean; thumbnailAvailable: boolean; materialAvailable: boolean };
 type GalleryClass = { classroomId: string; classroomName: string; entryMode: "submission" | "approval"; requiredAssignmentId: string | null; requiredAssignmentTitle: string | null; hasSubmission: boolean; approved: boolean; entryAllowed: boolean };
 const uploadTypes = ".pdf,.png,.jpg,.jpeg,.doc,.docx,.stl,.obj,.glb,.gltf";
@@ -52,6 +55,7 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
   const [selectedId, setSelectedId] = useState("");
   const [fileList, setFileList] = useState<{ assignmentId: string; files: StudentFile[] } | null>(null);
   const [fileRevision, setFileRevision] = useState(0);
+  const [receipts, setReceipts] = useState<{ assignmentId: string; files: SubmissionReceipt[] }>();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -143,14 +147,18 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
     const body = new FormData();
     body.set("file", file);
     if (materialFile) body.set("materialFile", materialFile);
-    return api<{ id: string; mediaType: string; materialAvailable: boolean }>(
+    return api<SubmissionReceipt>(
       `/student/classrooms/${target.classroomId}/assignments/${target.assignmentId}/files`, { method: "POST", body });
   }
 
+  function showReceipt(assignmentId: string, file: SubmissionReceipt) {
+    setReceipts((current) => ({ assignmentId, files: [...(current?.assignmentId === assignmentId ? current.files : []), file] }));
+  }
+
   async function submitImageModel(target: Assignment, file: File) {
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setReceipts(undefined);
     try {
-      await uploadAssignmentFile(target, file);
+      showReceipt(target.assignmentId, await uploadAssignmentFile(target, file));
       setFileRevision((current) => current + 1);
       await Promise.all([loadAssignments(), loadWorlds()]);
     } finally { setBusy(false); }
@@ -167,12 +175,13 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
     const materialFile = materialInput.files?.[0];
     if (!picked.length) return;
     if (materialFile && objFiles.length !== 1) { setError("เลือกไฟล์ MTL ได้เมื่อส่ง OBJ เพียงไฟล์เดียว"); return; }
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setReceipts(undefined);
     let uploaded = 0;
     try {
       for (const file of picked) {
         const uploadedFile = await uploadAssignmentFile(selected, file, file === objFiles[0] ? materialFile : undefined);
-        void generateThumbnail({ id: uploadedFile.id, originalName: file.name, mediaType: uploadedFile.mediaType },
+        showReceipt(selected.assignmentId, uploadedFile);
+        if (!uploadedFile.alreadySubmitted) void generateThumbnail({ id: uploadedFile.id, originalName: file.name, mediaType: uploadedFile.mediaType },
           "/api/student/files/" + uploadedFile.id + "/content", "/student/files/" + uploadedFile.id + "/thumbnail", new AbortController().signal, file,
           uploadedFile.materialAvailable ? "/api/student/files/" + uploadedFile.id + "/material" : undefined, materialFile).catch(() => {});
         uploaded++;
@@ -270,10 +279,12 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
           ? `กลุ่มของคุณ · ${selected.groupName} · ${selected.canSubmitForTeam ? "คุณเป็นตัวแทนส่งงาน" : selected.representativeName ? "ผู้ส่งงาน: " + selected.representativeName : "รอครูเลือกตัวแทน"}`
           : "ยังไม่มีกลุ่มที่ยืนยันสำหรับงานนี้ กรุณาติดต่อครู"}</p>
           : selected.groupSetId && <p className="muted">{selected.groupName ? `กลุ่มของคุณ · ${selected.groupName}` : "คุณยังไม่มีกลุ่ม · ส่งงานรายบุคคลได้ตามปกติ"}</p>}{selected.instructions && <p className="muted assignment-instructions">{selected.instructions}</p>}</div></header>
+        {selected.graded === false && <p className="muted">ไม่คิดคะแนน</p>}
         {!!selected.submissionChecklist?.length && <SubmissionChecklist key={JSON.stringify(selected.submissionChecklist)} items={selected.submissionChecklist} />}
-        {selected.publishedScore !== null && selected.publishedScore !== undefined && <div className="student-assessment"><strong>คะแนน: {Number(selected.publishedScore)} / {Number(selected.publishedMaxScore)}</strong>{selected.publishedFeedback && <p>{selected.publishedFeedback}</p>}{selected.publishedRubric?.map((criterion, index) => <p key={criterion.name}><small>{criterion.name}: {Number(selected.publishedCriterionScores?.[index] ?? 0)} / {criterion.maxPoints}</small></p>)}{selected.newWork && <small>มีไฟล์งานใหม่รอครูตรวจ</small>}</div>}
+        {selected.graded && selected.publishedScore !== null && selected.publishedScore !== undefined && <div className="student-assessment"><strong>คะแนน: {Number(selected.publishedScore)} / {Number(selected.publishedMaxScore)}</strong>{selected.publishedFeedback && <p>{selected.publishedFeedback}</p>}{selected.publishedRubric?.map((criterion, index) => <p key={criterion.name}><small>{criterion.name}: {Number(selected.publishedCriterionScores?.[index] ?? 0)} / {criterion.maxPoints}</small></p>)}{selected.newWork && <small>มีไฟล์งานใหม่รอครูตรวจ</small>}</div>}
         {selected.wioLab && <StudentWioLab studentId={user.id} classroomId={selected.classroomId} assignmentId={selected.assignmentId}
-          lab={selected.wioLab} disabled={busy} onSubmitting={setBusy} onSubmitted={async () => {
+          lab={selected.wioLab} disabled={busy} onSubmitting={setBusy} onSubmitted={async (receipt) => {
+            setReceipts({ assignmentId: selected.assignmentId, files: [receipt] });
             setFileRevision((current) => current + 1);
             await Promise.all([loadAssignments(), loadWorlds()]);
           }} />}
@@ -282,8 +293,21 @@ export function StudentPortal({ user, logout, openWorld, initialClassroomId, enr
             disabled={busy || !!preview} onSubmit={(file) => submitImageModel(selected, file)} />
         </Suspense>}
         {(!selected.teamSubmission || selected.canSubmitForTeam) && <form className="work-upload" onSubmit={(event) => void upload(event)}><label className="work-file-input">เลือกไฟล์งาน<input name="studentFiles" type="file" accept={uploadTypes + (selected.wioLab ? ",.ino" : "")} multiple required/></label><label className="work-file-input">ไฟล์สี MTL (ไม่บังคับ)<input name="materialFile" type="file" accept=".mtl"/><small>เลือกคู่กับ OBJ ไฟล์เดียว · สีพื้นผิวเท่านั้น ไม่รองรับรูป texture</small></label><button className="button button-primary" disabled={busy}>{busy ? "กำลังส่งงาน…" : "ส่งไฟล์"}</button><small>PDF, รูปภาพ, Word, STL, OBJ, GLB หรือ glTF · ไม่เกิน 50 MB รวม OBJ และ MTL · GLB/glTF รองรับรูปพื้นผิวฝังในไฟล์แบบ PNG, JPEG และ WebP ภาพนิ่ง · แนะนำ Blender → glTF Binary (.glb)</small></form>}
+        {receipts?.assignmentId === selected.assignmentId && <ul className="assessment-published" role="status">
+          {receipts.files.map((file, index) => <li key={index}>
+            <strong>{file.alreadySubmitted ? "ส่งไฟล์นี้แล้ว" : "ส่งงานสำเร็จ"}</strong> · {file.originalName} · {formatDate(file.createdAt)}
+          </li>)}
+        </ul>}
         <section className="student-submission-groups"><h3>ไฟล์ทำงาน Blender — ยังไม่ใช่การส่งงาน</h3><p className="muted">ดาวน์โหลดมาแก้ไขใน Blender แล้วอัปโหลดไฟล์ใหม่เพื่อแทนที่ไฟล์เดิม · ก่อนย้ายไปใช้คอมพิวเตอร์เครื่องอื่น ให้เลือก File → External Data → Pack Resources เพื่อรวม texture ไว้ในไฟล์</p>{workingFile ? <article className="work-file"><span className="file-kind">BLEND</span><div className="work-file-copy"><strong>{workingFile.originalName}</strong><small>บันทึก {formatDate(workingFile.createdAt)} · {formatBytes(Number(workingFile.sizeBytes))}</small></div><div className="work-file-actions"><a className="text-button" href={`/api/student/files/${workingFile.id}/content`} download>ดาวน์โหลด</a><button className="text-button subdued" type="button" disabled={busy} onClick={() => void removeWorkingFile()}>ลบ</button></div></article> : <p className="muted">ยังไม่มีไฟล์ทำงานที่บันทึกไว้</p>}<form className="work-upload" onSubmit={(event) => void saveWorkingFile(event)}><label className="work-file-input">{workingFile ? "เลือกไฟล์ Blender ใหม่เพื่อแทนที่" : "เลือกไฟล์ Blender"}<input name="workingFile" type="file" accept=".blend" required/></label><button className="button button-quiet" disabled={busy || !filesAreCurrent}>{workingFile ? "แทนที่ไฟล์ทำงาน" : "บันทึกไฟล์ทำงาน"}</button><small>ไฟล์ .blend · ไม่เกิน 50 MB · ไม่รวมในจำนวนงานที่ส่ง</small></form></section>
-        <div className="student-submission-groups"><h3>ใบงานและคำชี้แจง</h3>{worksheets.length ? worksheets.map((file) => <FileRow key={file.id} file={file} onPreview={setPreview}/>) : <p className="muted">ครูยังไม่ได้แนบใบงาน</p>}<h3>{selected.teamSubmission ? "งานที่กลุ่มส่งแล้ว" : "งานที่ส่งแล้ว"}</h3>{submissions.length ? submissions.map((file) => <FileRow key={file.id} file={file} onPreview={setPreview}/>) : <p className="muted">ยังไม่ได้ส่งงานนี้</p>}</div>
+        <AssignmentMaterialLinks links={selected.materialLinks}/>
+        <div className="student-submission-groups"><h3>ใบงานและคำชี้แจง</h3>{worksheets.length ? worksheets.map((file) => <FileRow key={file.id} file={file} onPreview={setPreview}/>) : <p className="muted">ครูยังไม่ได้แนบใบงาน</p>}<h3>{selected.teamSubmission ? "งานที่กลุ่มส่งแล้ว" : "งานที่ส่งแล้ว"}</h3>{submissions.length ? submissions.map((file) => <FileRow key={file.id} file={file} onPreview={setPreview}/>) : <p className="muted">ยังไม่ได้ส่งงานนี้</p>}
+          {submissions.length > 1 && (!selected.teamSubmission || selected.canSubmitForTeam) &&
+            <SubmissionDuplicates key={selected.assignmentId} classroomId={selected.classroomId} assignmentId={selected.assignmentId}
+              student disabled={busy} onRemoved={async () => {
+                setPreview(null); setFileRevision((value) => value + 1);
+                await Promise.all([loadAssignments(), loadWorlds()]);
+              }}/>}
+        </div>
         <StudentAssignmentJournal classroomId={selected.classroomId} assignmentId={selected.assignmentId} disabled={busy}/>
       </section>}
     </div></main>

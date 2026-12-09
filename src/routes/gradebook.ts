@@ -29,12 +29,12 @@ export const gradebookRoutes = new Elysia({ prefix: "/api" })
         FROM classroom.students WHERE classroom_id = ${params.classroomId}
         ORDER BY archived_at NULLS FIRST, student_number NULLS LAST, display_name, id`,
       sql`SELECT id, title AS name, max_score::float8 AS "maxScore", archived_at IS NOT NULL AS archived
-        FROM classroom.assignments WHERE classroom_id = ${params.classroomId}
+        FROM classroom.assignments WHERE classroom_id = ${params.classroomId} AND graded
         ORDER BY archived_at NULLS FIRST, created_at, id`,
       sql`SELECT a.student_id AS "studentId", a.assignment_id AS "itemId", a.published_score::float8 AS score,
         a.published_max_score::float8 AS "maxScore"
         FROM classroom.assignment_assessments a JOIN classroom.assignments i ON i.id = a.assignment_id
-        WHERE a.classroom_id = ${params.classroomId} AND a.published_at IS NOT NULL`,
+        WHERE a.classroom_id = ${params.classroomId} AND a.published_at IS NOT NULL AND i.graded`,
       sql`SELECT id, name, status, "maxScore" FROM (
         SELECT r.id, r.title AS name, r.status, r.created_at,
         COALESCE((SELECT SUM((question->>'points')::numeric)

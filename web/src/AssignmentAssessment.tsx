@@ -1,3 +1,4 @@
+import { SubmissionDuplicates } from "./SubmissionDuplicates";
 import { FeedbackInsert } from "./SupportTools";
 import { teachableImageMediaType } from "../../src/teachable-image";
 import { hasTwoDecimalPlaces, stepAssignmentScore, totalAssignmentScore } from "../../src/assignment-score";
@@ -26,7 +27,7 @@ type AssessmentStudent = {
 };
 type Criterion = { name: string; maxPoints: number };
 type Props = {
-  classroomId: string; assignmentId: string; lab: WioLabId | null; maxScore: number | string; rubric: Criterion[] | null; archived: boolean;
+  classroomId: string; assignmentId: string; lab: WioLabId | null; maxScore: number | string; rubric: Criterion[] | null; graded: boolean; archived: boolean;
   onPreview: (file: AssessedWorkFile) => void; onFilesChanged: () => void; refresh: number;
 };
 type PublishPreview = {
@@ -40,7 +41,7 @@ export function validScoreInput(value: string, maximum: number) {
   return value !== "" && score >= 0 && score <= maximum && hasTwoDecimalPlaces(score);
 }
 
-export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore, rubric, archived, onPreview, onFilesChanged, refresh }: Props) {
+export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore, rubric, graded, archived, onPreview, onFilesChanged, refresh }: Props) {
   const bulkPanelId = useId();
   const assessmentsPath = `/classrooms/${classroomId}/assignments/${assignmentId}/assessments`;
   const [page, setPage] = useState(1);
@@ -239,8 +240,8 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
     setSketchPreview((current) => current?.fileId === fileId && current.mode === mode ? null : { fileId, mode });
   }
 
-  return <section className="submission-review"><header><div><h3>ตรวจงานและให้คะแนน</h3><p className="muted">คะแนนเต็ม {max} · นักเรียนเห็นเฉพาะคะแนนของตนเอง</p></div>
-    {!archived && <button className="button button-quiet" type="button" disabled={assessmentBusy || !!bulkPreview}
+  return <section className="submission-review"><header><div><h3>{graded ? "ตรวจงานและให้คะแนน" : "ตรวจงาน"}</h3><p className="muted">{graded ? `คะแนนเต็ม ${max} · นักเรียนเห็นเฉพาะคะแนนของตนเอง` : "ไม่คิดคะแนน"}</p></div>
+    {graded && !archived && <button className="button button-quiet" type="button" disabled={assessmentBusy || !!bulkPreview}
       aria-expanded={!!bulkPreview} aria-controls={bulkPanelId} onClick={() => void publishAll()}>
       {bulkBusy === "preview" ? "กำลังตรวจสอบ…" : "เผยแพร่คะแนนทั้งหมด"}
     </button>}
@@ -276,7 +277,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
           <button className="assessment-toggle" type="button" aria-expanded={isExpanded} disabled={assessmentBusy} onClick={() => expand(isExpanded ? "" : student.studentId)}><span className="assessment-number">{student.studentNumber ?? "—"}</span><span className="assessment-name"><strong>{student.studentName}</strong><small>{student.studentCode ?? ""}{student.archived ? " · เก็บรายชื่อแล้ว" : ""}</small></span><span aria-hidden="true">{isExpanded ? "⌃" : "⌄"}</span></button>
           {student.latestFile && <FileThumbnail file={student.latestFile} onPreview={() => onPreview(student.latestFile!)}/>}
           <span className="assessment-work-count">{student.submissionCount} ไฟล์{student.firstSubmissionLate ? " · ส่งงานแรกช้า" : ""}</span>
-          <span className="assessment-score">{student.publishedScore === null ? "—" : `${Number(student.publishedScore)} / ${Number(student.publishedMaxScore)}`}</span>
+          <span className="assessment-score">{!graded ? "ไม่คิดคะแนน" : student.publishedScore === null ? "—" : `${Number(student.publishedScore)} / ${Number(student.publishedMaxScore)}`}</span>
           <span className={"assessment-state " + (student.draftHasNewWork || student.publishedHasNewWork ? "needs-review" : "")}>{status}</span>
         </div>
         {isExpanded && <div className="assessment-detail">
@@ -322,6 +323,13 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
               </div>}
             </article>;
           })}</div> : !filesLoading && <p className="muted">ยังไม่มีไฟล์ที่ส่งเพื่อตรวจและให้คะแนน</p>}
+          {assessedFiles.length > 1 && <SubmissionDuplicates key={student.studentId} classroomId={classroomId}
+            assignmentId={assignmentId} studentId={student.studentId} disabled={assessmentBusy || deleting || filesLoading}
+            onRemoved={() => {
+              setSelectedFileIds([]); setSketchPreview(null);
+              setFilesRefresh((value) => value + 1); setReload((value) => value + 1); onFilesChanged();
+            }}/>}
+          {graded && <>
           <form className="assessment-form" onSubmit={(event) => void saveDraft(event)}>
             {criteria ? <fieldset className="assessment-rubric"><legend>คะแนนตามเกณฑ์</legend>
               {criteria.map((criterion, index) => <ScoreField key={criterion.name} name={criterion.name} maximum={criterion.maxPoints}
@@ -334,6 +342,7 @@ export function AssignmentAssessment({ classroomId, assignmentId, lab, maxScore,
             <div className="assessment-actions"><button className="button button-primary" disabled={assessmentBusy || filesLoading || score === null}>{busy ? "กำลังบันทึก…" : "บันทึกฉบับร่าง"}</button><button className="button button-quiet" type="button" disabled={assessmentBusy || filesLoading || !student.draftUpdatedAt || student.draftHasNewWork || score === null} onClick={() => void publish(student)}>เผยแพร่คะแนน</button>{student.publishedAt && <button className="text-button" type="button" disabled={assessmentBusy} onClick={() => void unpublish(student)}>ซ่อนคะแนน</button>}</div>
           </form>
           {student.publishedScore !== null && <div className="assessment-published"><p>คะแนนที่นักเรียนเห็น: {Number(student.publishedScore)} / {Number(student.publishedMaxScore)}{student.publishedFeedback ? " · " + student.publishedFeedback : ""}</p>{rubric?.map((criterion, index) => <small key={criterion.name}>{criterion.name}: {Number(student.publishedCriterionScores?.[index] ?? 0)} / {criterion.maxPoints} · </small>)}</div>}
+          </>}
           <TeacherAssignmentJournal classroomId={classroomId} assignmentId={assignmentId} studentId={student.studentId}/>
         </div>}
       </article>;

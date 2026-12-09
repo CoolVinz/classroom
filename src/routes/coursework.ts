@@ -1,3 +1,4 @@
+import { materialLinks, normalizeMaterialLinks } from "../assignment-materials";
 import { wioLabIds } from "../wio-labs";
 import { hasTwoDecimalPlaces, totalAssignmentScore } from "../assignment-score";
 import { Elysia, t } from "elysia";
@@ -52,7 +53,7 @@ async function bulkAssessmentPreview(db: postgres.ISql, classroomId: string, ass
     SELECT a.max_score::text AS "maxScore", a.title FROM classroom.assignments a
     JOIN classroom.classrooms c ON c.id = a.classroom_id
     WHERE a.id = ${assignmentId} AND c.id = ${classroomId} AND c.owner_id = ${teacherId}
-      AND a.archived_at IS NULL AND c.archived_at IS NULL AND NOT a.team_submission
+      AND a.archived_at IS NULL AND c.archived_at IS NULL AND NOT a.team_submission AND a.graded
     ${lock ? db`FOR UPDATE OF a FOR SHARE OF c` : db``}
   `;
   if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
@@ -149,7 +150,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     const actor = await requireActor(request);
     await ownedClassroom(params.classroomId, actor.id);
     return sql`
-      SELECT a.id, a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.team_submission AS "teamSubmission",
+      SELECT a.id, a.title, a.instructions, a.submission_checklist AS "submissionChecklist", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab", a.group_set_id AS "groupSetId", a.team_submission AS "teamSubmission", a.graded, a.material_links AS "materialLinks",
         EXISTS (SELECT 1 FROM classroom.assignment_teams g WHERE g.assignment_id = a.id) AS "teamsConfirmed", a.max_score AS "maxScore", a.due_on::text AS "dueOn", a.rubric, a.rubric_locked_at AS "rubricLockedAt", a.archived_at IS NOT NULL AS archived,
         a.created_at AS "createdAt", COUNT(f.id) FILTER (WHERE f.kind <> 'working')::int AS "fileCount"
       FROM classroom.assignments a
@@ -173,19 +174,19 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
     return sql.begin(async (tx) => {
       if (body.groupSetId) await verifyGroupSet(tx, params.classroomId, body.groupSetId);
       const [assignment] = await tx`
-        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, team_submission, submission_checklist, due_on, rubric)
-        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null}, ${body.teamSubmission ?? false}, ${checklistItems(body.submissionChecklist ?? [])}::text[], ${body.dueOn ?? null}::date, ${rubric ? sql.json(rubric) : null})
+        INSERT INTO classroom.assignments (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, team_submission, submission_checklist, due_on, rubric, graded, material_links)
+        VALUES (${params.classroomId}, ${cleanText(body.title, 120)}, ${body.instructions?.trim() ?? ""}, ${maxScore}, ${body.wioLab ?? null}, ${body.teachableImageLab ?? false}, ${body.groupSetId ?? null}, ${body.teamSubmission ?? false}, ${checklistItems(body.submissionChecklist ?? [])}::text[], ${body.dueOn ?? null}::date, ${rubric ? sql.json(rubric) : null}, ${body.graded ?? true}, ${sql.json(normalizeMaterialLinks(body.materialLinks ?? []))})
         RETURNING id, title, instructions, wio_lab AS "wioLab", teachable_image_lab AS "teachableImageLab",
-          group_set_id AS "groupSetId", team_submission AS "teamSubmission", max_score AS "maxScore", created_at AS "createdAt", submission_checklist AS "submissionChecklist", due_on::text AS "dueOn", rubric, rubric_locked_at AS "rubricLockedAt"`;
+          group_set_id AS "groupSetId", team_submission AS "teamSubmission", graded, material_links AS "materialLinks", max_score AS "maxScore", created_at AS "createdAt", submission_checklist AS "submissionChecklist", due_on::text AS "dueOn", rubric, rubric_locked_at AS "rubricLockedAt"`;
       return assignment;
     });
-  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), dueOn: t.Optional(t.Nullable(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))), rubric: t.Optional(t.Nullable(t.Array(t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), maxPoints: maximumScore }), { minItems: 1, maxItems: 20 }))), wioLab, teachableImageLab, groupSetId, teamSubmission, submissionChecklist }) })
+  }, { body: t.Object({ title: t.String({ minLength: 1, maxLength: 120 }), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), dueOn: t.Optional(t.Nullable(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))), rubric: t.Optional(t.Nullable(t.Array(t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), maxPoints: maximumScore }), { minItems: 1, maxItems: 20 }))), wioLab, teachableImageLab, groupSetId, teamSubmission, submissionChecklist, graded: t.Optional(t.Boolean()), materialLinks }) })
   .patch("/classrooms/:classroomId/assignments/:assignmentId", async ({ params, body, request }) => {
     checkRequestOrigin(request);
     const actor = await requireActor(request);
     await sql.begin(async (tx) => {
-      const [assignment] = await tx<{ teamSubmission: boolean; groupSetId: string | null; wioLab: string | null; teachableImageLab: boolean; maxScore: number; rubric: RubricCriterion[] | null; rubricLockedAt: string | null }[]>`
-        SELECT a.group_set_id AS "groupSetId", a.team_submission AS "teamSubmission", a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
+      const [assignment] = await tx<{ teamSubmission: boolean; graded: boolean; groupSetId: string | null; wioLab: string | null; teachableImageLab: boolean; maxScore: number; rubric: RubricCriterion[] | null; rubricLockedAt: string | null }[]>`
+        SELECT a.group_set_id AS "groupSetId", a.team_submission AS "teamSubmission", a.graded, a.wio_lab AS "wioLab", a.teachable_image_lab AS "teachableImageLab",
           a.max_score AS "maxScore", a.rubric, a.rubric_locked_at AS "rubricLockedAt"
         FROM classroom.assignments a
         JOIN classroom.classrooms c ON c.id = a.classroom_id
@@ -216,6 +217,13 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       if (body.groupSetId && body.groupSetId !== assignment.groupSetId) {
         await verifyGroupSet(tx, params.classroomId, body.groupSetId);
       }
+      if (assignment.graded && body.graded === false) {
+        const [marks] = await tx`SELECT
+          EXISTS (SELECT 1 FROM classroom.assignment_assessments WHERE assignment_id = ${params.assignmentId})
+          OR EXISTS (SELECT 1 FROM classroom.assignment_teams WHERE assignment_id = ${params.assignmentId}
+            AND (draft IS NOT NULL OR published IS NOT NULL)) AS present`;
+        if (marks.present) throw new HttpError(409, "งานนี้มีคะแนนที่บันทึกแล้ว จึงเปลี่ยนเป็นงานไม่คิดคะแนนไม่ได้");
+      }
       if (body.maxScore !== undefined) {
         if (!hasTwoDecimalPlaces(body.maxScore)) throw new HttpError(422, "คะแนนเต็มต้องใช้ทศนิยมไม่เกิน 2 ตำแหน่ง");
         const [scores] = await tx<{ highest: number }[]>`
@@ -240,6 +248,8 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
           submission_checklist = COALESCE(${body.submissionChecklist ? checklistItems(body.submissionChecklist) : null}::text[], submission_checklist),
           wio_lab = ${nextWioLab}, teachable_image_lab = ${nextTeachableLab},
           max_score = COALESCE(${body.maxScore ?? null}, max_score),
+          graded = COALESCE(${body.graded ?? null}, graded),
+          material_links = COALESCE(${body.materialLinks ? sql.json(normalizeMaterialLinks(body.materialLinks)) : null}, material_links),
           due_on = CASE WHEN ${body.dueOn === undefined} THEN due_on ELSE ${body.dueOn ?? null}::date END,
           rubric = CASE WHEN ${body.rubric === undefined} THEN rubric ELSE ${nextRubric ? sql.json(nextRubric) : null} END,
           group_set_id = ${nextGroupSet}, team_submission = ${nextTeamSubmission},
@@ -249,7 +259,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
       `;
     });
     return { ok: true };
-  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), dueOn: t.Optional(t.Nullable(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))), rubric: t.Optional(t.Nullable(t.Array(t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), maxPoints: maximumScore }), { minItems: 1, maxItems: 20 }))), wioLab, teachableImageLab, groupSetId, teamSubmission, submissionChecklist, archived: t.Optional(t.Boolean()) }) })
+  }, { body: t.Object({ title: t.Optional(t.String({ minLength: 1, maxLength: 120 })), instructions: t.Optional(t.String({ maxLength: 5000 })), maxScore: t.Optional(maximumScore), dueOn: t.Optional(t.Nullable(t.String({ pattern: "^\\d{4}-\\d{2}-\\d{2}$" }))), rubric: t.Optional(t.Nullable(t.Array(t.Object({ name: t.String({ minLength: 1, maxLength: 120 }), maxPoints: maximumScore }), { minItems: 1, maxItems: 20 }))), wioLab, teachableImageLab, groupSetId, teamSubmission, submissionChecklist, graded: t.Optional(t.Boolean()), materialLinks, archived: t.Optional(t.Boolean()) }) })
   .get("/classrooms/:classroomId/assignments/:assignmentId/assessments", async ({ params, query, request }) => {
     const actor = await requireActor(request);
     await ownedAssignment(params.classroomId, params.assignmentId, actor.id, true);
@@ -367,7 +377,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         SELECT a.max_score AS "maxScore", a.rubric FROM classroom.assignments a
         JOIN classroom.classrooms c ON c.id = a.classroom_id
         WHERE a.id = ${params.assignmentId} AND a.classroom_id = ${params.classroomId}
-          AND c.owner_id = ${actor.id} AND c.archived_at IS NULL AND NOT a.team_submission FOR UPDATE OF a
+          AND c.owner_id = ${actor.id} AND c.archived_at IS NULL AND NOT a.team_submission AND a.graded FOR UPDATE OF a
       `;
       if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
       let score = body.score;
@@ -424,7 +434,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         SELECT a.max_score AS "maxScore" FROM classroom.assignments a
         JOIN classroom.classrooms c ON c.id = a.classroom_id
         WHERE a.id = ${params.assignmentId} AND a.classroom_id = ${params.classroomId}
-          AND c.owner_id = ${actor.id} AND c.archived_at IS NULL AND NOT a.team_submission FOR SHARE OF a
+          AND c.owner_id = ${actor.id} AND c.archived_at IS NULL AND NOT a.team_submission AND a.graded FOR SHARE OF a
       `;
       if (!assignment) throw new HttpError(404, "ไม่พบงานนี้");
       const [published] = await tx<{ publishedAt: string }[]>`
@@ -453,7 +463,7 @@ export const courseworkRoutes = new Elysia({ prefix: "/api" })
         AND q.classroom_id = ${params.classroomId} AND q.student_id = ${params.studentId}
         AND c.id = q.classroom_id AND c.owner_id = ${actor.id} AND c.archived_at IS NULL
         AND q.published_revision = ${body.revision}
-        AND EXISTS (SELECT 1 FROM classroom.assignments a WHERE a.id = q.assignment_id AND NOT a.team_submission)
+        AND EXISTS (SELECT 1 FROM classroom.assignments a WHERE a.id = q.assignment_id AND NOT a.team_submission AND a.graded)
       RETURNING q.student_id
     `;
     if (!result) throw new HttpError(409, "ผลคะแนนเปลี่ยนไปแล้ว กรุณาโหลดข้อมูลใหม่");

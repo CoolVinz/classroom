@@ -23,9 +23,9 @@ export const assignmentToolRoutes = new Elysia({ prefix: "/api" })
     try {
       const result = await sql.begin(async (tx) => {
         await tx`SELECT pg_advisory_xact_lock(870010022)`;
-        const [source] = await tx<{ id: string; instructions: string; maxScore: number; wioLab: string | null; teachableImageLab: boolean; checklist: string[]; rubric: RubricCriterion[] | null }[]>`
+        const [source] = await tx<{ id: string; instructions: string; maxScore: number; wioLab: string | null; teachableImageLab: boolean; checklist: string[]; rubric: RubricCriterion[] | null; graded: boolean; links: { title: string; url: string }[] }[]>`
           SELECT a.id, a.instructions, a.max_score AS "maxScore", a.wio_lab AS "wioLab",
-            a.teachable_image_lab AS "teachableImageLab", a.submission_checklist AS checklist, a.rubric
+            a.teachable_image_lab AS "teachableImageLab", a.submission_checklist AS checklist, a.rubric, a.graded, a.material_links AS links
           FROM classroom.assignments a JOIN classroom.classrooms c ON c.id = a.classroom_id
           WHERE a.id = ${params.assignmentId} AND a.classroom_id = ${params.classroomId}
             AND c.owner_id = ${actor.id} AND c.archived_at IS NULL AND a.archived_at IS NULL FOR SHARE OF a
@@ -44,10 +44,10 @@ export const assignmentToolRoutes = new Elysia({ prefix: "/api" })
         if (Number(usage.used) + bytesToCopy > maxStoredBytes()) throw new HttpError(413, "การทำสำเนาจะใช้พื้นที่เกินโควตาที่เหลือ");
         const [assignment] = await tx<{ id: string }[]>`
           INSERT INTO classroom.assignments
-            (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, submission_checklist, due_on, rubric)
+            (classroom_id, title, instructions, max_score, wio_lab, teachable_image_lab, group_set_id, submission_checklist, due_on, rubric, graded, material_links)
           VALUES (${params.classroomId}, ${title}, ${source.instructions}, ${source.maxScore}, ${source.wioLab},
             ${source.teachableImageLab}, NULL, ${source.checklist}::text[], ${body.dueOn ?? null}::date,
-            ${source.rubric ? sql.json(source.rubric) : null})
+            ${source.rubric ? sql.json(source.rubric) : null}, ${source.graded}, ${sql.json(source.links)})
           RETURNING id
         `;
         for (const file of worksheets) {

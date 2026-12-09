@@ -1,3 +1,4 @@
+import { SubmissionDuplicates } from "./SubmissionDuplicates";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { totalAssignmentScore } from "../../src/assignment-score";
 import { api } from "./api";
@@ -17,8 +18,8 @@ type Team = { id: string; name: string; representativeId: string | null; members
 type TeamList = { teams: Team[]; source?: { revision: number; status: string } };
 const personName = (person: Person) => (person.number === null ? "" : person.number + " · ") + person.name + (person.archived ? " (เก็บแล้ว)" : "");
 
-export function AssignmentTeams({ classroomId, assignmentId, archived, maxScore, rubric, onPreview, onChanged }: {
-  classroomId: string; assignmentId: string; archived: boolean; maxScore: number;
+export function AssignmentTeams({ classroomId, assignmentId, archived, graded, maxScore, rubric, onPreview, onChanged }: {
+  classroomId: string; assignmentId: string; archived: boolean; graded: boolean; maxScore: number;
   rubric: Criterion[] | null; onPreview: (file: File) => void; onChanged: () => void;
 }) {
   const path = `/classrooms/${classroomId}/assignments/${assignmentId}/teams`;
@@ -74,17 +75,17 @@ export function AssignmentTeams({ classroomId, assignmentId, archived, maxScore,
           onClick={() => setSelected((current) => current === team.id ? "" : team.id)}>
           <strong>{team.name}</strong><span>{representative ? "ตัวแทน · " + representative.name : "ยังไม่ได้เลือกตัวแทน"}</span>
           <span>{team.files.length ? `ส่งแล้ว ${team.files.length} ไฟล์` : "ยังไม่ส่ง"}</span>
-          <span>{team.published ? `คะแนนกลุ่ม ${team.published.score}` : "ยังไม่เผยแพร่คะแนน"}</span>
+          <span>{!graded ? "ไม่คิดคะแนน" : team.published ? `คะแนนกลุ่ม ${team.published.score}` : "ยังไม่เผยแพร่คะแนน"}</span>
         </button>
         {selected === team.id && <TeamEditor key={team.id} team={team} path={path + "/" + team.id} disabled={busy || archived}
-          maxScore={maxScore} rubric={rubric} onPreview={onPreview} change={change}/>}
+          classroomId={classroomId} assignmentId={assignmentId} graded={graded} maxScore={maxScore} rubric={rubric} onPreview={onPreview} change={change}/>}
       </article>;
     })}</div>}
   </section>;
 }
 
-function TeamEditor({ team, path, disabled, maxScore, rubric, onPreview, change }: {
-  team: Team; path: string; disabled: boolean; maxScore: number; rubric: Criterion[] | null; onPreview: (file: File) => void;
+function TeamEditor({ team, path, disabled, classroomId, assignmentId, graded, maxScore, rubric, onPreview, change }: {
+  team: Team; path: string; disabled: boolean; classroomId: string; assignmentId: string; graded: boolean; maxScore: number; rubric: Criterion[] | null; onPreview: (file: File) => void;
   change: (action: () => Promise<unknown>, refreshAssignment?: boolean) => Promise<boolean>;
 }) {
   const criteria = rubric ?? [{ name: "คะแนน", maxPoints: maxScore }];
@@ -144,7 +145,9 @@ function TeamEditor({ team, path, disabled, maxScore, rubric, onPreview, change 
         }}>ลบ</button>}
       </div>
     </article>)}</div>
-    <form className="assessment-form" onSubmit={(event) => void save(event)}>
+    {team.files.length > 1 && <SubmissionDuplicates key={team.id} classroomId={classroomId} assignmentId={assignmentId} teamId={team.id}
+      disabled={disabled} onRemoved={() => change(async () => {}, true)}/>}
+    {graded && <form className="assessment-form" onSubmit={(event) => void save(event)}>
       <fieldset className="assessment-rubric"><legend>คะแนนกลุ่ม</legend>{fields(scores, setScores)}</fieldset>
       <label>ความคิดเห็นสำหรับทั้งกลุ่ม<textarea maxLength={5000} rows={3} readOnly={disabled} value={feedback}
         onChange={(event) => { setDirty(true); setFeedback(event.target.value); }}/></label>
@@ -170,6 +173,6 @@ function TeamEditor({ team, path, disabled, maxScore, rubric, onPreview, change 
         <button type="button" className="button button-quiet" disabled={disabled || !team.members.length || !team.draft || dirty || !!stale}
           onClick={() => void change(() => api(path + "/assessment/publish", { method: "POST", body: JSON.stringify({ revision: team.revision }) }))}>เผยแพร่คะแนนกลุ่ม</button>
       </div>
-    </form>
+    </form>}
   </div>;
 }

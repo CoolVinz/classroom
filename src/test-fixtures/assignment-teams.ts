@@ -19,9 +19,11 @@ export async function checkAssignmentTeams(database: string) {
   const { courseworkRoutes } = await import("../routes/coursework");
   const { studentCourseworkRoutes } = await import("../routes/student-coursework");
   const { assignmentTeamRoutes } = await import("../routes/assignment-teams");
+  const { submissionDuplicateRoutes } = await import("../routes/submission-duplicates");
+  const { assignmentToolRoutes } = await import("../routes/assignment-tools");
   const { gradebookRoutes } = await import("../routes/gradebook");
   const app = new Elysia().onError(handleAppError).use(classroomRoutes).use(courseworkRoutes)
-    .use(studentCourseworkRoutes).use(assignmentTeamRoutes).use(gradebookRoutes);
+    .use(studentCourseworkRoutes).use(assignmentTeamRoutes).use(gradebookRoutes).use(submissionDuplicateRoutes).use(assignmentToolRoutes);
   const owner = randomUUID(), outsider = randomUUID(), room = randomUUID();
   const set = randomUUID(), blue = randomUUID(), red = randomUUID();
   const [repId, peerId, otherId] = [randomUUID(), randomUUID(), randomUUID()];
@@ -66,9 +68,9 @@ export async function checkAssignmentTeams(database: string) {
     const assignment = school + "/assignments/" + created.id;
     const teams = assignment + "/teams";
     const files = "/student" + assignment + "/files";
-    const upload = (session: string, name = "work.pdf", path = files) => {
+    const upload = (session: string, name = "work.pdf", path = files, content = "content") => {
       const form = new FormData();
-      form.set("file", new File(["%PDF-1.7\ncontent"], name, { type: "application/pdf" }));
+      form.set("file", new File(["%PDF-1.7\n" + content], name, { type: "application/pdf" }));
       return request(path, session, "POST", form);
     };
     expect((await upload(rep)).status).toBe(403);
@@ -89,7 +91,11 @@ export async function checkAssignmentTeams(database: string) {
     expect((await upload(other)).status).toBe(403);
     const sent = await upload(rep);
     expect(sent.status).toBe(200);
-    const first = (await sent.json()).id;
+    const firstReceipt = await sent.json();
+    const first = firstReceipt.id;
+    expect(firstReceipt.alreadySubmitted).toBe(false);
+    const retry = await upload(rep, "different-name.pdf");
+    expect(await retry.json()).toMatchObject({ id: first, alreadySubmitted: true, originalName: "work.pdf" });
     const read = (id: string, session: string) => request("/student/files/" + id + "/content", session);
     expect(await (await read(first, peer)).text()).toBe("%PDF-1.7\ncontent");
     expect((await read(first, other)).status).toBe(404);
@@ -117,6 +123,7 @@ export async function checkAssignmentTeams(database: string) {
     expect(saves.map((response) => response.status).sort()).toEqual([200, 409]);
     expect(await getAssignment(peer)).toMatchObject({ publishedScore: null, publishedFeedback: null });
     const publish = (revision: number) => request(detail + "/assessment/publish", teacher, "POST", { revision });
+    expect((await request(assignment, teacher, "PATCH", { graded: false })).status).toBe(409);
     expect((await publish(2)).status).toBe(200);
     expect(Number((await getAssignment(rep)).publishedScore)).toBe(8);
     expect(Number((await getAssignment(peer)).publishedScore)).toBe(9);
@@ -127,7 +134,7 @@ export async function checkAssignmentTeams(database: string) {
     ]));
     expect((await pick(peerId, 3)).status).toBe(200);
     expect((await upload(rep)).status).toBe(403);
-    const next = await upload(peer, "revision.pdf");
+    const next = await upload(peer, "work.pdf", files, "new version");
     expect(next.status).toBe(200);
     const second = (await next.json()).id;
     expect(await getAssignment(peer)).toMatchObject({ newWork: true, submissionCount: 2 });
@@ -144,9 +151,84 @@ export async function checkAssignmentTeams(database: string) {
     expect(Number((await getAssignment(peer)).publishedScore)).toBe(7);
     expect(await sql`SELECT id FROM classroom.student_accounts WHERE id = ${repAccount}`).toHaveLength(0);
 
-    const individual = await ok(school + "/assignments", teacher, "POST", { title: "Individual", groupSetId: set });
+    const materialLinks = [{ title: "Materials", url: "https://example.test/material?week=1#intro" }];
+    const invalidLink = await request(school + "/assignments", teacher, "POST", {
+      title: "Unsafe link", materialLinks: [{ title: "Unsafe", url: "https://user:pass@example.test/" }],
+    });
+    expect(invalidLink.status).toBe(422);
+    const individual = await ok(school + "/assignments", teacher, "POST", {
+      title: "Ungraded", groupSetId: set, graded: false, materialLinks,
+    });
+    const individualAssignment = school + "/assignments/" + individual.id;
+    expect((await ok("/student/assignments", other)).find(({ assignmentId }: { assignmentId: string }) =>
+      assignmentId === individual.id)).toMatchObject({ graded: false, materialLinks, publishedScore: null });
+    expect((await ok(school + "/gradebook", teacher)).items.some(({ id }: { id: string }) => id === individual.id)).toBe(false);
+    expect((await request(individualAssignment + "/students/" + otherId + "/assessment", teacher, "PUT",
+      { score: 5, revision: 0, feedback: "", reviewedFileIds: [] })).status).toBe(404);
+    const copy = await ok(individualAssignment + "/duplicate", teacher, "POST", { title: "Practice copy" });
+    expect((await ok(school + "/assignments", teacher)).find(({ id }: { id: string }) => id === copy.id))
+      .toMatchObject({ graded: false, materialLinks });
+    const ungradedTeam = await ok(school + "/assignments", teacher, "POST", {
+      title: "Ungraded team", groupSetId: set, teamSubmission: true, graded: false,
+    });
+    const ungradedTeamsPath = school + "/assignments/" + ungradedTeam.id + "/teams";
+    await ok(ungradedTeamsPath + "/confirm", teacher, "POST", { revision: (await ok(ungradedTeamsPath, teacher)).source.revision });
+    const ungradedTeamRow = (await ok(ungradedTeamsPath, teacher)).teams.find(({ name }: { name: string }) => name === "Red");
+    await ok(ungradedTeamsPath + "/" + ungradedTeamRow.id + "/representative", teacher, "PUT", { revision: 0, studentId: otherId });
+    const ungradedTeamPath = school + "/assignments/" + ungradedTeam.id;
+    const practice = await upload(other, "team-practice.pdf", "/student" + ungradedTeamPath + "/files");
+    expect(practice.status).toBe(200);
+    const practiceId = (await practice.json()).id;
+    const extraTeamCopy = randomUUID();
+    const bytes = "%PDF-1.7\ncontent";
+    await Bun.write(join(storage, extraTeamCopy), bytes);
+    await sql`INSERT INTO classroom.files (
+      id, classroom_id, assignment_id, assignment_team_id, submitted_by_account_id, kind, original_name, storage_name, media_type, size_bytes)
+      VALUES (${extraTeamCopy}, ${room}, ${ungradedTeam.id}, ${ungradedTeamRow.id}, ${otherAccount},
+        'submission', 'extra-team.pdf', ${extraTeamCopy}, 'application/pdf', ${Buffer.byteLength(bytes)})`;
+    expect((await request("/student" + ungradedTeamPath + "/submission-duplicates", peer, "POST", {})).status).toBe(403);
+    expect(await ok("/student" + ungradedTeamPath + "/submission-duplicates", other, "POST", {}))
+      .toMatchObject({ files: [{ id: extraTeamCopy }] });
+    expect(await ok(ungradedTeamPath + "/submission-duplicates", teacher, "POST", {
+      teamId: ungradedTeamRow.id, removeIds: [extraTeamCopy],
+    })).toMatchObject({ removed: [extraTeamCopy] });
+    expect((await read(practiceId, other)).status).toBe(200);
+    expect((await request(ungradedTeamsPath + "/" + ungradedTeamRow.id + "/assessment", teacher, "PUT",
+      { score: 5, revision: 1, feedback: "", reviewedFileIds: [], overrides: [] })).status).toBe(409);
     const individualPath = "/student" + school + "/assignments/" + individual.id + "/files";
-    expect((await upload(other, "individual.pdf", individualPath)).status).toBe(200);
+    const concurrent = await Promise.all([upload(other, "individual.pdf", individualPath), upload(other, "individual.pdf", individualPath)]);
+    const receipts = await Promise.all(concurrent.map((response) => response.json()));
+    expect(receipts.map((result) => result.alreadySubmitted).sort()).toEqual([false, true]);
+    const keep = receipts[0].id;
+    expect(receipts[1].id).toBe(keep);
+    const legacy = randomUUID(), protectedId = randomUUID();
+    for (const id of [legacy, protectedId]) {
+      await Bun.write(join(storage, id), "%PDF-1.7\ncontent");
+      await sql`INSERT INTO classroom.files(
+        id, classroom_id, assignment_id, student_id, submitted_by_account_id, kind, original_name, storage_name, media_type, size_bytes)
+        VALUES (${id}, ${room}, ${individual.id}, ${otherId}, ${otherAccount}, 'submission', 'legacy.pdf', ${id}, 'application/pdf', ${Buffer.byteLength("%PDF-1.7\ncontent")})`;
+    }
+    await sql`INSERT INTO classroom.gallery_hidden_models(classroom_id, file_id, hidden_by) VALUES (${room}, ${protectedId}, ${owner})`;
+    const cleanup = individualAssignment + "/submission-duplicates";
+    expect((await request(cleanup, wrongTeacher, "POST", { studentId: otherId })).status).toBe(404);
+    expect(await ok("/student" + cleanup, peer, "POST", {})).toEqual({ files: [], protectedCount: 0 });
+    expect(await ok(cleanup, teacher, "POST", { studentId: otherId })).toMatchObject({ files: [{ id: legacy }], protectedCount: 1 });
+    expect((await request("/student" + cleanup, other, "POST", { removeIds: [legacy, keep] })).status).toBe(409);
+    expect(await ok("/student" + cleanup, other, "POST", { removeIds: [legacy] })).toMatchObject({ removed: [legacy] });
+    expect((await read(legacy, other)).status).toBe(404);
+    expect((await read(keep, other)).status).toBe(200);
+    expect((await read(protectedId, other)).status).toBe(200);
+
+    async function uploadObj(color: string) {
+      const form = new FormData();
+      form.set("file", new File(["v 0 0 0\nv 2 0 0\nv 1 1 0\nusemtl color\nf 1 2 3\n"], "shape.obj"));
+      form.set("materialFile", new File([`newmtl color\nKd ${color}\n`], "shape.mtl"));
+      return ok(individualPath, other, "POST", form);
+    }
+    const redObj = await uploadObj("1 0 0");
+    const blueObj = await uploadObj("0 0 1");
+    expect(blueObj.id).not.toBe(redObj.id);
+    expect(await uploadObj("1 0 0")).toMatchObject({ id: redObj.id, alreadySubmitted: true });
     expect((await request(school + "/assignments/" + individual.id, teacher, "PATCH", { teamSubmission: true })).status).toBe(409);
   } finally {
     await sql.begin(async (tx) => {
