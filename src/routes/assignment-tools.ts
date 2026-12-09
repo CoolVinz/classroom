@@ -39,7 +39,8 @@ export const assignmentToolRoutes = new Elysia({ prefix: "/api" })
         const [usage] = await tx<{ used: string }[]>`
           SELECT ((SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +
             (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) +
-            (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images))::text AS used
+            (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images) +
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.worksheet_page_images))::text AS used
         `;
         if (Number(usage.used) + bytesToCopy > maxStoredBytes()) throw new HttpError(413, "การทำสำเนาจะใช้พื้นที่เกินโควตาที่เหลือ");
         const [assignment] = await tx<{ id: string }[]>`

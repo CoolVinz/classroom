@@ -109,7 +109,8 @@ async function usedStorageBytes(tx: postgres.ISql) {
     SELECT (
       (SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +
       (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) +
-      (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images)
+      (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images) +
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.worksheet_page_images)
     )::text AS used
   `;
   return Number(usage.used);
@@ -506,7 +507,7 @@ const studentLessonPageRoutes = new Elysia({ prefix: "/api/student" })
     const account = (await requireStudent(request)).id;
     const page = await readPublishedPage(params.id, activeLessonMembership(params.classroomId, account));
     const worksheets = await sql`SELECT id, title FROM classroom.worksheet_rounds
-      WHERE classroom_id = ${params.classroomId} AND lesson_id = ${params.id} AND status IN ('open', 'closed')
+      WHERE classroom_id = ${params.classroomId} AND lesson_id = ${params.id} AND trashed_at IS NULL AND status IN ('open', 'closed')
       ORDER BY created_at, id`;
     const [wioLab] = await sql`
       SELECT a.id AS "assignmentId", a.title, a.instructions, a.max_score AS "maxScore", a.wio_lab AS preset

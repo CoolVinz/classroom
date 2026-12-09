@@ -57,8 +57,10 @@ export const gradebookRoutes = new Elysia({ prefix: "/api" })
         FROM classroom.live_activity_participants p JOIN classroom.live_activities l ON l.id=p.activity_id
         JOIN classroom.quizzes q ON q.id=l.quiz_id AND q.trashed_at IS NULL
         WHERE l.classroom_id=${params.classroomId} AND l.phase='finished' AND l.include_in_gradebook AND p.score IS NOT NULL`,
-      sql`SELECT id, title AS name, status, max_score AS "maxScore" FROM classroom.worksheet_rounds
-        WHERE classroom_id = ${params.classroomId} ORDER BY created_at, id`,
+      sql`SELECT id, title AS name, status, max_score AS "maxScore", trashed_at IS NOT NULL AS trashed FROM classroom.worksheet_rounds r
+        WHERE classroom_id = ${params.classroomId} AND (trashed_at IS NULL OR EXISTS (
+          SELECT 1 FROM classroom.worksheet_attempts a WHERE a.round_id = r.id AND a.submitted_at IS NOT NULL
+        )) ORDER BY created_at, id`,
       sql`SELECT a.student_id AS "studentId", a.round_id AS "itemId", a.score, r.max_score AS "maxScore"
         FROM classroom.worksheet_attempts a JOIN classroom.worksheet_rounds r ON r.id = a.round_id
         WHERE a.classroom_id = ${params.classroomId} AND a.submitted_at IS NOT NULL`,

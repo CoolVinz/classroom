@@ -30,3 +30,18 @@ test("permits incomplete drafts but rejects invalid published questions and stud
   expect(() => validateWorksheetAnswers(prompts, { [choiceId]: 2 })).toThrow();
   expect(() => validateWorksheetAnswers(prompts, { extra: "answer" })).toThrow();
 });
+
+test("visual worksheet positions and checkbox answer sets are safe to publish and grade", () => {
+  const id = crypto.randomUUID();
+  const placement = { pageId: crypto.randomUUID(), widget: "checks", x: 500, y: 1000, width: 3000, height: 800 };
+  const input = { id, type: "checks", prompt: "Select two", points: 2, choices: ["One", "Two", "Three"],
+    correctOptions: [0, 2], placement };
+  const questions = normalizeWorksheetQuestions([input], true);
+  const prompts = worksheetPrompts(questions);
+  expect(prompts[0]).toMatchObject({ placement });
+  expect(JSON.stringify(prompts)).not.toContain("correctOptions");
+  expect(gradeWorksheet(questions, validateWorksheetAnswers(prompts, { [id]: [2, 0] }))).toBe(2);
+  expect(gradeWorksheet(questions, { [id]: [0] })).toBe(0);
+  expect(() => validateWorksheetAnswers(prompts, { [id]: [0, 0] })).toThrow();
+  expect(() => normalizeWorksheetQuestions([{ ...input, placement: { ...placement, x: 9500 } }], true)).toThrow();
+});

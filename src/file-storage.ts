@@ -140,7 +140,8 @@ export async function saveFileThumbnail(fileId: string, bytes: Uint8Array, role:
       const [usage] = await tx<{ used: string }[]>`
         SELECT ((SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +
           (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) +
-          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images))::text AS used
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images) +
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.worksheet_page_images))::text AS used
       `;
       if (Number(usage.used) + bytes.byteLength > maxStoredBytes()) throw new HttpError(413, "พื้นที่จัดเก็บไฟล์เต็มแล้ว");
       await Bun.write(temporary, bytes);
@@ -194,6 +195,7 @@ export async function ensureUploadRoot() {
     UNION ALL SELECT material_storage_name AS "storageName", id, NULL::bigint, NULL::text FROM classroom.files WHERE material_storage_name IS NOT NULL
     UNION ALL SELECT storage_name AS "storageName", id, NULL::bigint AS "thumbnailSizeBytes", NULL::text AS "thumbnailMediaType" FROM classroom.lesson_page_images WHERE storage_name IS NOT NULL
     UNION ALL SELECT storage_name AS "storageName", id, NULL::bigint AS "thumbnailSizeBytes", NULL::text AS "thumbnailMediaType" FROM classroom.quiz_images
+    UNION ALL SELECT storage_name, id, NULL::bigint, NULL::text FROM classroom.worksheet_page_images
   `;
   const referenced = new Set(records.map((record) => record.storageName));
   const referencedThumbnails = new Set(records.filter((record) => record.thumbnailSizeBytes !== null && record.thumbnailMediaType).map((record) => record.id + (record.thumbnailMediaType === "image/webp" ? ".webp" : ".png")));
@@ -279,7 +281,17 @@ export async function cleanupUnusedLessonImages() {
               SELECT 1 FROM jsonb_array_elements(question->'choices') choice WHERE choice->>'imageId'=i.id::text))
           ) FOR UPDATE OF i
       `;
-      for (const image of [...unused, ...unusedQuiz]) {
+      const unusedWorksheet = await tx<{ id: string; storageName: string }[]>`
+        SELECT i.id, i.storage_name AS "storageName" FROM classroom.worksheet_page_images i
+        JOIN classroom.worksheets w ON w.id = i.worksheet_id
+        WHERE i.created_at < NOW() - INTERVAL '24 hours'
+          AND NOT (COALESCE(w.draft_pages, '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('id', i.id)))
+          AND NOT (COALESCE(w.published_pages, '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('id', i.id)))
+          AND NOT EXISTS (SELECT 1 FROM classroom.worksheet_rounds r WHERE r.worksheet_id = w.id
+            AND r.pages @> jsonb_build_array(jsonb_build_object('id', i.id)))
+        FOR UPDATE OF i
+      `;
+      for (const image of [...unused, ...unusedQuiz, ...unusedWorksheet]) {
         if (!image.storageName) continue;
         const original = resolve(root, image.storageName); const tombstone = original + ".deleting";
         try { await rename(original, tombstone); staged.push({ id: image.id, original, tombstone }); }
@@ -287,12 +299,15 @@ export async function cleanupUnusedLessonImages() {
       }
       if (unused.length) await tx`DELETE FROM classroom.lesson_page_images WHERE id = ANY(${unused.map((image) => image.id)}::uuid[])`;
       if (unusedQuiz.length) await tx`DELETE FROM classroom.quiz_images WHERE id = ANY(${unusedQuiz.map((image) => image.id)}::uuid[])`;
+      if (unusedWorksheet.length) await tx`DELETE FROM classroom.worksheet_page_images WHERE id = ANY(${unusedWorksheet.map((image) => image.id)}::uuid[])`;
     });
   } catch (error) {
     for (const item of staged) {
-      const [record] = await sql`SELECT id FROM classroom.lesson_page_images WHERE id = ${item.id}
-        UNION ALL SELECT id FROM classroom.quiz_images WHERE id = ${item.id} LIMIT 1`.catch(() => []);
-      if (record) await rename(item.tombstone, item.original).catch(() => {});
+      const records = await sql`SELECT id FROM classroom.lesson_page_images WHERE id = ${item.id}
+        UNION ALL SELECT id FROM classroom.quiz_images WHERE id = ${item.id}
+        UNION ALL SELECT id FROM classroom.worksheet_page_images WHERE id = ${item.id} LIMIT 1`.catch(() => null);
+      if (!records) continue;
+      if (records.length) await rename(item.tombstone, item.original).catch(() => {});
       else await rm(item.tombstone, { force: true }).catch(() => {});
     }
     throw error;
@@ -505,7 +520,8 @@ export async function saveStudentWorkingFile(input: {
       const [usage] = await tx<{ used: string }[]>`
           SELECT ((SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +
             (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) +
-            (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images))::text AS used
+            (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images) +
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.worksheet_page_images))::text AS used
       `;
       const currentSize = Number(existing?.sizeBytes ?? 0) + Number(existing?.thumbnailSizeBytes ?? 0);
       if (Number(usage.used) - currentSize + input.file.size > maxStoredBytes()) {

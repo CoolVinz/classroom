@@ -85,7 +85,8 @@ export const journalRoutes = new Elysia({ prefix: "/api" })
         const [count] = await tx<{ total: number }[]>`SELECT COUNT(*)::int AS total FROM classroom.assignment_journal_images WHERE entry_id = ${entry.id}`;
         if (count.total >= 5) throw new HttpError(422, "แนบรูปได้ไม่เกิน 5 รูปต่อบันทึก");
         const [usage] = await tx<{ used: string }[]>`SELECT ((SELECT COALESCE(SUM(size_bytes + COALESCE(material_size_bytes, 0) + COALESCE(thumbnail_size_bytes, 0)), 0) FROM classroom.files) +
-          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) + (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images))::text AS used`;
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.lesson_page_images) + (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.quiz_images) +
+          (SELECT COALESCE(SUM(size_bytes), 0) FROM classroom.worksheet_page_images))::text AS used`;
         if (Number(usage.used) + body.file.size > maxStoredBytes()) throw new HttpError(413, "พื้นที่จัดเก็บไฟล์เต็มแล้ว");
         await rename(temp, target); renamed = true;
         await tx`INSERT INTO classroom.files (id, classroom_id, assignment_id, student_id, submitted_by_account_id, kind,

@@ -1,3 +1,5 @@
+import { VisualWorksheet } from "./VisualWorksheet";
+import type { WorksheetPage } from "../../src/worksheet-layout";
 import { useEffect, useRef, useState } from "react";
 import type { WorksheetAnswers, WorksheetPrompt } from "../../src/worksheet-core";
 import { api, ApiError } from "./api";
@@ -5,7 +7,7 @@ import { api, ApiError } from "./api";
 export type WorksheetStatus = "awaiting_open" | "open" | "closed";
 export type WorksheetRound = { id: string; title: string; classroomName: string; status: WorksheetStatus; maxScore: number };
 type Attempt = { answers: WorksheetAnswers; revision: number; submittedAt: string | null; score: number | null };
-type Activity = WorksheetRound & { questions: WorksheetPrompt[]; attempt: Attempt | null };
+type Activity = WorksheetRound & { pages?: WorksheetPage[] | null; questions: WorksheetPrompt[]; attempt: Attempt | null };
 
 export const worksheetStatus: Record<WorksheetStatus, string> = { awaiting_open: "ยังไม่เปิด", open: "เปิดรับคำตอบ", closed: "ปิดรับคำตอบ" };
 
@@ -43,7 +45,7 @@ export function WorksheetActivity({ roundId, title }: { roundId: string; title?:
     try {
       const result = await api<Activity>(`${path}/${action === "save" ? "answers" : action}`, {
         method: action === "save" ? "PUT" : "POST",
-        body: action === "start" ? undefined : JSON.stringify({ answers: sent, expectedRevision: attempt!.revision }),
+        body: action === "start" ? undefined : JSON.stringify({ answers: Object.fromEntries(Object.entries(sent).filter(([, answer]) => answer !== "")), expectedRevision: attempt!.revision }),
       });
       setActivity(result);
       if (action === "save") setSavedAnswers(sent);
@@ -79,11 +81,15 @@ export function WorksheetActivity({ roundId, title }: { roundId: string; title?:
     {activity?.status === "open" && !attempt && <button className="button button-primary" disabled={Boolean(pending) || conflict} onClick={() => void update("start")}>เริ่มทำใบงาน</button>}
     {attempt?.submittedAt && <p className="worksheet-score">คะแนน {attempt.score} / {activity?.maxScore}</p>}
     {activity?.status === "closed" && !attempt?.submittedAt && <p className="muted">กิจกรรมปิดแล้ว · ยังไม่มีคะแนน</p>}
-    {activity && attempt && <div className="worksheet-questions">{activity.questions.map((question, index) => <fieldset key={question.id} disabled={!editable || Boolean(pending && pending !== "save") || conflict}>
+    {activity && attempt && (activity.pages
+      ? <VisualWorksheet pages={activity.pages} questions={activity.questions} url={(id) => `/api${path}/pages/${id}`}
+        answers={answers} onAnswer={(id, value) => setAnswers((current) => ({ ...current, [id]: value }))}
+        disabled={!editable || Boolean(pending && pending !== "save") || conflict}/>
+      : <div className="worksheet-questions">{activity.questions.map((question, index) => <fieldset key={question.id} disabled={!editable || Boolean(pending && pending !== "save") || conflict}>
       <legend>{index + 1}. {question.prompt} <small>({question.points} คะแนน)</small></legend>
       {question.type === "blank" ? <input aria-label={`คำตอบข้อ ${index + 1}`} value={String(answers[question.id] ?? "")} maxLength={500} onChange={(event) => setAnswers((current) => ({ ...current, [question.id]: event.target.value }))} /> :
         question.choices.map((choice, option) => <label className="worksheet-option" key={option}><input type="radio" checked={answers[question.id] === option} name={`${roundId}-${question.id}`} onChange={() => setAnswers((current) => ({ ...current, [question.id]: option }))}/>{choice}</label>)}
-    </fieldset>)}</div>}
+    </fieldset>)}</div>)}
     {editable && <div className="lesson-actions">
       <span role="status" className="muted">{pending === "save" ? "กำลังบันทึก…" : dirty ? "มีคำตอบที่ยังไม่บันทึก" : "บันทึกคำตอบแล้ว"}</span>
       {error && !conflict && <button className="button button-quiet" disabled={Boolean(pending)} onClick={() => void update("save")}>ลองบันทึกอีกครั้ง</button>}

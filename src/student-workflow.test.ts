@@ -1209,6 +1209,62 @@ describe("student submission API", () => {
       const learningGrades = await (await learningRequest(`/classrooms/${roomB}/gradebook`)).json() as { items: Record<string, unknown>[]; scores: { studentId: string; itemId: string; score: number; maxScore: number }[] };
       expect(learningGrades.items).toContainEqual(expect.objectContaining({ id: classRound.id, kind: "worksheet", maxScore: 3 }));
       expect(learningGrades.scores.filter((score) => [classRound.id, secondClassRound.id].includes(score.itemId))).toEqual([{ studentId: studentC, itemId: classRound.id, maxScore: 3, score: 0 }]);
+      const setWorksheetTrash = (trashed: boolean, expectedRevision: number) => learningRequest(
+        `/worksheets/${worksheet.id}/trash`, "PATCH", teacherHeaders, { trashed, expectedRevision });
+      expect((await setWorksheetTrash(true, 3)).status).toBe(200);
+      expect((await createRound(roomB, null)).status).toBe(404);
+      expect(await (await learningRequest(studentRoundPath, "GET", studentHeaders)).json()).toMatchObject({ attempt: { score: 0 } });
+      expect((await (await learningRequest("/worksheets")).json()).every((item: { id: string }) => item.id !== worksheet.id)).toBe(true);
+      expect(await (await learningRequest("/worksheets?trash=true")).json()).toContainEqual(expect.objectContaining({ id: worksheet.id, trashed: true }));
+      expect((await learningRequest(teacherRoundPath, "PATCH", teacherHeaders, { action: "trash" })).status).toBe(200);
+      expect((await learningRequest(studentRoundPath, "GET", studentHeaders)).status).toBe(404);
+      expect(await (await learningRequest(classLesson, "GET", studentHeaders)).json()).toMatchObject({ worksheets: [] });
+      expect(await (await learningRequest(teacherRoundPath + "/results")).json()).toMatchObject({
+        students: expect.arrayContaining([expect.objectContaining({ id: studentC, score: 0 })]),
+      });
+      expect(await (await learningRequest(`/classrooms/${roomB}/gradebook`)).json()).toMatchObject({
+        items: expect.arrayContaining([expect.objectContaining({ id: classRound.id, trashed: true })]),
+        scores: expect.arrayContaining([expect.objectContaining({ studentId: studentC, itemId: classRound.id, score: 0 })]),
+      });
+      expect((await learningRequest(teacherRoundPath, "PATCH", teacherHeaders, { action: "restore" })).status).toBe(200);
+      expect((await setWorksheetTrash(false, 4)).status).toBe(200);
+
+      const visual = await (await learningRequest("/worksheets", "POST", teacherHeaders, { title: "Visual worksheet", visual: true })).json() as { id: string };
+      const visualPath = `/worksheets/${visual.id}`;
+      const pageUpload = new FormData();
+      const worksheetPng = await sharp({ create: { width: 600, height: 800, channels: 3, background: "#ffffff" } }).png().toBuffer();
+      pageUpload.set("file", new File([new Uint8Array(worksheetPng)], "page.png", { type: "image/png" }));
+      const uploadedPage = await app.handle(new Request("http://localhost/api" + visualPath + "/pages", { method: "POST", headers: teacherHeaders, body: pageUpload }));
+      expect(uploadedPage.status).toBe(200);
+      const page = await uploadedPage.json();
+      const visualField = randomUUID();
+      const visualQuestion = { id: visualField, type: "checks", prompt: "choose both", points: 2, choices: ["A", "B", "C"],
+        correctOptions: [0, 2], placement: { pageId: page.id, x: 500, y: 500, width: 2500, height: 700, widget: "checks" } };
+      const publishLayout = (revision: number, questions = [visualQuestion]) => learningRequest(visualPath, "PUT", teacherHeaders, {
+        title: "Visual worksheet", expectedRevision: revision, questions, pages: [{ id: page.id, label: "Synthetic background" }], publish: true,
+      });
+      expect((await publishLayout(0)).status).toBe(200);
+      const visualRound = await (await learningRequest(classWorksheetList, "POST", teacherHeaders,
+        { worksheetId: visual.id, lessonId: null })).json();
+      const visualStudent = `/student/worksheet-rounds/${visualRound.id}`;
+      const visualTeacher = `${classWorksheetList}/${visualRound.id}`;
+      expect((await learningRequest(visualTeacher, "PATCH", teacherHeaders, { action: "open" })).status).toBe(200);
+      expect((await learningRequest(visualStudent + "/pages/" + page.id, "GET", studentHeaders)).status).toBe(404);
+      const visualAttempt = await (await learningRequest(visualStudent + "/start", "POST", studentHeaders)).json();
+      expect(visualAttempt.pages).toEqual([{ id: page.id, width: 600, height: 800, label: "Synthetic background" }]);
+      expect(JSON.stringify(visualAttempt)).not.toContain("correctOptions");
+      expect((await learningRequest(visualStudent + "/pages/" + page.id, "GET", studentHeaders)).headers.get("content-type")).toBe("image/webp");
+      expect((await learningRequest(visualStudent + "/pages/" + page.id, "GET", peerHeaders)).status).toBe(404);
+      expect((await publishLayout(1, [{ ...visualQuestion, points: 9 }])).status).toBe(200);
+      const visualAnswer = { answers: { [visualField]: [2, 0] }, expectedRevision: 0 };
+      expect((await learningRequest(visualStudent + "/answers", "PUT", studentHeaders, visualAnswer)).status).toBe(200);
+      expect((await learningRequest(visualTeacher, "PATCH", teacherHeaders, { action: "trash" })).status).toBe(200);
+      expect((await learningRequest(visualStudent + "/submit", "POST", studentHeaders, { ...visualAnswer, expectedRevision: 1 })).status).toBe(404);
+      expect((await learningRequest(visualStudent + "/pages/" + page.id, "GET", studentHeaders)).status).toBe(404);
+      expect((await learningRequest(visualTeacher, "PATCH", teacherHeaders, { action: "restore" })).status).toBe(200);
+      expect(await (await learningRequest(visualStudent, "GET", studentHeaders)).json()).toMatchObject({ attempt: { answers: { [visualField]: [0, 2] } } });
+      expect(await (await learningRequest(visualStudent + "/submit", "POST", studentHeaders, { ...visualAnswer, expectedRevision: 1 })).json())
+        .toMatchObject({ maxScore: 2, attempt: { score: 2 } });
       expect((await learningRequest(assignLesson, "DELETE")).status).toBe(200);
       expect((await learningRequest(classLesson, "GET", studentHeaders)).status).toBe(404);
       expect((await learningRequest(`/public/lesson-pages/${lesson.id}`, "GET", {})).status).toBe(404);
